@@ -301,7 +301,7 @@ public partial class MainWindow : Window
                 : string.Join(Environment.NewLine, configuration.RuleLines);
 
             FilterEditorWindow window = new FilterEditorWindow { Owner = this };
-            window.Initialize(item.DisplayName, rulesText);
+            window.Initialize(item.DisplayName, rulesText, item.SourcePath);
             if (window.ShowDialog() != true)
             {
                 return;

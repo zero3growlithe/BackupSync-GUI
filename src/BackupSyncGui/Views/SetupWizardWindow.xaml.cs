@@ -121,6 +121,7 @@ public partial class SetupWizardWindow : Window
         }
         else if (step == 4)
         {
+            RulesEditorControl.SourceFolder = _sourcePath;
             if (string.IsNullOrWhiteSpace(RulesEditorControl.RulesText))
             {
                 RulesEditorControl.RulesText = ConfigurationFileService.DefaultRulesText;

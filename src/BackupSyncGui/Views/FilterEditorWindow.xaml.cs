@@ -19,9 +19,10 @@ public partial class FilterEditorWindow : Window
 
     public List<string> RuleLines { get; private set; } = new List<string>();
 
-    public void Initialize(string displayName, string rulesText)
+    public void Initialize(string displayName, string rulesText, string sourceFolder)
     {
         TitleTextBlock.Text = "Selection rules for " + displayName;
+        EditorControl.SourceFolder = sourceFolder;
         EditorControl.RulesText = rulesText;
     }
 

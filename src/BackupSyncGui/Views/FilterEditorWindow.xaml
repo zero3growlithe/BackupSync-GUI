@@ -3,10 +3,10 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="clr-namespace:BackupSyncGui.Views"
         Title="Selection rules"
-        Width="720"
-        Height="560"
-        MinWidth="520"
-        MinHeight="380"
+        Width="1080"
+        Height="680"
+        MinWidth="820"
+        MinHeight="520"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
         Background="{StaticResource WindowBackgroundBrush}"
@@ -30,9 +30,9 @@
         <TextBlock Grid.Row="1"
                    Margin="0,6,0,12"
                    Style="{StaticResource HintTextStyle}"
-                   Text="One rule per line. +Saves includes a folder or file name anywhere in the tree, -**/cache/** excludes cache contents, $**/roms/** links a path into the other folder instead of copying it. Without any + rule every file is included. Rules containing a slash are anchored at the folder root; blank lines and # comments are ignored." />
+                   Text="Click an entry in the folder tree to include it (green), click again to skip it (red), a third time to drop the rule. Double-click a folder to open it. Ctrl+click marks several entries and the buttons above the tree apply to all of them; right-click offers the file's extension as a filter. Green rows are copied, red rows are skipped. +Saves includes a name anywhere in the tree, -**/cache/** excludes cache contents, $**/roms/** links a path instead of copying it. Without any + rule every file is included, and rules containing a slash are anchored at the folder root." />
 
-        <views:FilterEditorControl x:Name="EditorControl" Grid.Row="2" />
+        <views:InteractiveFilterEditorControl x:Name="EditorControl" Grid.Row="2" />
 
         <Grid Grid.Row="3" Margin="0,14,0,0">
             <Grid.ColumnDefinitions>
