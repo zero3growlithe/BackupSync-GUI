@@ -58,8 +58,9 @@ function LiteralPrefix([string]$Pattern) {
     }
     $literal -join '/'
 }
-# True when a selected path could live under this folder, so the snapshot only walks the folders the
-# rules reach. A filter that names one folder inside a large tree then costs that folder, not the tree.
+# True when a selected path could live under (or at) this path, so the snapshot only walks what the rules
+# reach. A filter that names one folder inside a large tree then costs that folder, not the tree. Also
+# decides whether a link is worth an error: a junction nothing selects is simply ignored.
 function Descendable([string]$Relative) {
     foreach ($pattern in $script:Excludes) { if (Matches $Relative $pattern) { return $false } }
     if ($script:Includes.Count -eq 0) { return $true }
@@ -114,6 +115,9 @@ function Snapshot([string]$Root,[hashtable]$Cache=$null) {
         foreach ($item in @(Get-ChildItem -LiteralPath $stack.Pop() -Force -ErrorAction Stop)) {
             $rel=$item.FullName.Substring($Root.Length+1).Replace('\','/')
             if (Reserved $rel) { continue }
+            # Nothing a rule cannot reach is examined at all: not descended into, not hashed, and a link
+            # sitting there is not an error either.
+            if (-not (Descendable $rel)) { continue }
             if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 # Expected where a '$' rule put a link; any other link is still a hard stop.
                 if (IsLinked $rel) { continue }
@@ -123,9 +127,7 @@ function Snapshot([string]$Root,[hashtable]$Cache=$null) {
                 # A '$' rule on the folder itself means the destination holds one link for the whole tree,
                 # so its contents are neither compared nor walked.
                 if (IsLinked $rel) { continue }
-                # Folders no rule can select are not descended into at all: that is what makes a filter
-                # for one folder inside a large tree cost one folder instead of the whole tree.
-                if (Descendable $rel) { $stack.Push($item.FullName) }
+                $stack.Push($item.FullName)
                 if (Selected $rel) { $dirs[$rel]=$true }
             } elseif (Selected $rel) {
                 $length=$item.Length; $modified=$item.LastWriteTimeUtc
