@@ -89,7 +89,7 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($code,[ref]$tokens,[ref
 $picker=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ChooseFolder'},$true)
 $code=$code.Replace($picker.Extent.Text,'function ChooseFolder([string]$Title) { return $script:FixtureDestination }')
 $prefix='$script:FixtureDestination='''+$p.B.Replace("'","''")+''''+"`r`n"+
-    'function Read-Host { param([string]$Prompt) if ($Prompt -like ''Initialize source*'') { return ''Y'' }; if ($Prompt -like ''Choose an executable*'') { return ''1'' }; if ($Prompt -like ''Seconds to wait*'') { return ''0'' }; throw "Unexpected prompt: $Prompt" }'+"`r`n"
+    'function Read-Host { param([string]$Prompt) if ($Prompt -like ''Initialize source*'') { return ''Y'' }; if ($Prompt -like ''Choose an executable*'') { return ''1'' }; if ($Prompt -like ''Seconds to wait*'') { return ''0'' }; if ($Prompt -like ''Recovery copies*'') { return ''15 runs'' }; throw "Unexpected prompt: $Prompt" }'+"`r`n"
 $code=$code.Replace('Set-StrictMode -Version Latest',$prefix+'Set-StrictMode -Version Latest')
 $fixture=Join-Path $PSScriptRoot ('.Test-InitSetup-'+[guid]::NewGuid().ToString('N')+'.ps1')
 try {
@@ -101,6 +101,7 @@ try {
     $launcher=$shell.CreateShortcut((Join-Path $p.A 'Launcher.backup-sync.lnk'))
     $syncOnly=$shell.CreateShortcut((Join-Path $p.A 'Sync only.backup-sync.lnk'))
     Assert ($lines[1] -eq 'bin\game.exe' -and $launcher.IconLocation.StartsWith((Join-Path $p.A 'bin\game.exe')) -and $syncOnly.IconLocation.StartsWith((Join-Path $p.A 'bin\game.exe'))) 'Copied executable is selectable and supplies both action-shortcut icons'
+    Assert ($lines -contains '# Recovery: keep 15 runs') 'Setup writes the recovery retention answer into the configuration'
     # Normal sync must also exclude backup_init.txt, regardless of its own different selection rules.
     $output=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'BackupSync.ps1') -Source $p.A -SyncOnly 2>&1
     Assert ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $p.A 'backup_init.txt')) -and (Test-Path -LiteralPath (Join-Path $p.A 'backup_version.txt'))) 'First normal sync establishes its baseline and excludes backup_init.txt'

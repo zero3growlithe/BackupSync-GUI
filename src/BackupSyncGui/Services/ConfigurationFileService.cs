@@ -19,6 +19,13 @@ internal static class ConfigurationFileService
     /// <summary>Comment the launcher looks for; see <see cref="BackupConfiguration.SyncOnCloseOnly"/>.</summary>
     public const string SyncOnCloseOnlyMarker = "# Launch: sync on close only";
 
+    /// <summary>
+    /// Prefix of the comment the engine parses for recovery retention; see
+    /// <see cref="BackupConfiguration.Recovery"/>. Like the launch marker it is a comment, so the positional
+    /// parser skips it and an older engine simply keeps every run.
+    /// </summary>
+    public const string RecoveryMarkerPrefix = "# Recovery: keep ";
+
     private const string DefaultRuleComment =
         "# Optional rules below: + includes, - excludes; no rules means all files.\r\n" +
         "# Example: +Saves\r\n" +
@@ -96,6 +103,11 @@ internal static class ConfigurationFileService
                 configuration.SyncOnCloseOnly = true;
                 continue;
             }
+            if (TryParseRecoveryMarker(line, out RecoveryRetention retention))
+            {
+                configuration.Recovery = retention;
+                continue;
+            }
             configuration.RuleLines.Add(line);
         }
         while (configuration.RuleLines.Count > 0 &&
@@ -128,6 +140,10 @@ internal static class ConfigurationFileService
         if (configuration.SyncOnCloseOnly)
         {
             lines.Add(SyncOnCloseOnlyMarker);
+        }
+        if (!configuration.Recovery.IsUnlimited)
+        {
+            lines.Add(FormatRecoveryMarker(configuration.Recovery));
         }
         lines.Add("# Script: " + engineScriptPath);
 
@@ -218,6 +234,54 @@ internal static class ConfigurationFileService
         {
             ruleLines.RemoveAt(ruleLines.Count - 1);
         }
+        return true;
+    }
+
+    /// <summary>
+    /// Builds the "# Recovery: keep <n> runs" / "<n> days" comment. The engine parses the same two spellings
+    /// in ReadRecoveryRetention, so the wording has to stay in step with BackupSync.Common.ps1.
+    /// </summary>
+    public static string FormatRecoveryMarker(RecoveryRetention retention)
+    {
+        int value = retention.Value < 1 ? 1 : retention.Value;
+        string unit = retention.Mode == RecoveryRetentionMode.KeepDays ? "days" : "runs";
+        return RecoveryMarkerPrefix + value.ToString(CultureInfo.InvariantCulture) + " " + unit;
+    }
+
+    /// <summary>True for a "# Recovery: keep ..." comment, whatever the number or unit.</summary>
+    public static bool IsRecoveryMarker(string line)
+    {
+        return TryParseRecoveryMarker(line, out _);
+    }
+
+    /// <summary>
+    /// Reads the retention out of a "# Recovery: keep <n> runs|days" comment. "keep all" and any wording the
+    /// engine does not know mean unlimited, which is the safe reading of an unknown line.
+    /// </summary>
+    public static bool TryParseRecoveryMarker(string line, out RecoveryRetention retention)
+    {
+        retention = RecoveryRetention.KeepEverything;
+        Match match = Regex.Match(line, "^\\s*#\\s*Recovery:\\s*keep\\s+(.+?)\\s*$", RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        string value = match.Groups[1].Value;
+        Match runs = Regex.Match(value, "^(\\d+)\\s+runs?$", RegexOptions.IgnoreCase);
+        if (runs.Success && int.TryParse(runs.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int runCount))
+        {
+            retention = new RecoveryRetention(RecoveryRetentionMode.KeepRuns, Math.Max(1, runCount));
+            return true;
+        }
+
+        Match days = Regex.Match(value, "^(\\d+)\\s+days?$", RegexOptions.IgnoreCase);
+        if (days.Success && int.TryParse(days.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int dayCount))
+        {
+            retention = new RecoveryRetention(RecoveryRetentionMode.KeepDays, Math.Max(1, dayCount));
+            return true;
+        }
+
         return true;
     }
 

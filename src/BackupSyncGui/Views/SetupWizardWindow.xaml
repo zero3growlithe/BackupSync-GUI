@@ -202,6 +202,53 @@
                           Content="Open the source folder after saving"
                           IsChecked="True" />
             </Grid>
+
+            <!-- Step 6: recovery retention -->
+            <Grid x:Name="RecoveryStepPanel" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Text="Recovery copies" FontWeight="SemiBold" />
+                <TextBlock Grid.Row="1"
+                           Margin="0,6,0,14"
+                           Style="{StaticResource HintTextStyle}"
+                           Text="When the two folders disagree the engine keeps the version it replaces in the .backup_sync_recovery folder of each side. Choose how long those copies are kept; the run that is writing them always survives." />
+                <RadioButton x:Name="RecoveryEverythingRadio"
+                             Grid.Row="2"
+                             GroupName="RecoveryRetention"
+                             Content="Keep every run, no limit"
+                             IsChecked="True" />
+                <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,10,0,0">
+                    <RadioButton x:Name="RecoveryRunsRadio"
+                                 GroupName="RecoveryRetention"
+                                 VerticalAlignment="Center"
+                                 Content="Keep only the last" />
+                    <TextBox x:Name="RecoveryRunsValueTextBox"
+                             Width="60"
+                             Margin="8,0,8,0"
+                             VerticalContentAlignment="Center"
+                             Text="20" />
+                    <TextBlock VerticalAlignment="Center" Text="run(s)" />
+                </StackPanel>
+                <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,10,0,0">
+                    <RadioButton x:Name="RecoveryDaysRadio"
+                                 GroupName="RecoveryRetention"
+                                 VerticalAlignment="Center"
+                                 Content="Keep runs newer than" />
+                    <TextBox x:Name="RecoveryDaysValueTextBox"
+                             Width="60"
+                             Margin="8,0,8,0"
+                             VerticalContentAlignment="Center"
+                             Text="30" />
+                    <TextBlock VerticalAlignment="Center" Text="day(s)" />
+                </StackPanel>
+            </Grid>
         </Grid>
 
         <!-- ── Footer ──────────────────────────────────────────────────── -->

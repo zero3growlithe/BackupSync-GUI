@@ -38,6 +38,7 @@ try {
         $index++
     }
     SetSelectionRules $lines $index
+    $retention=ReadRecoveryRetention $lines
     if ($LaunchOnly) {
         if (-not $exe) { Write-Host 'No executable configured; nothing to launch.'; exit 3 }
         $exe=[Environment]::ExpandEnvironmentVariables($exe)
@@ -187,6 +188,12 @@ try {
     WriteState $Source $json; WriteState $Destination $json
     Write-Host "Sync complete. $($approved.Count) file operations; $pending unresolved file(s)."
     if ($pending -gt 0) { Write-Host 'Unresolved differences will be reviewed on the next run.' }
+    if ($retention.KeepRuns -gt 0 -or $retention.KeepDays -gt 0) {
+        foreach ($root in @($Source,$Destination)) {
+            $pruned=PruneRecovery $root $script:RunId $retention.KeepRuns $retention.KeepDays
+            if ($pruned -gt 0) { Write-Host ("Recovery: removed {0} older run folder(s) from {1}" -f $pruned,$root) }
+        }
+    }
 } catch {
     $failure=$_.Exception
     if (-not $script:DestinationUnavailable -and $null -ne $Destination) {

@@ -115,7 +115,8 @@ public partial class MainWindow : Window
         DetailDestinationTextBlock.Text = string.IsNullOrWhiteSpace(item.DestinationPath) ? "—" : item.DestinationPath;
         DetailApplicationTextBlock.Text = item.ExecutableDisplayName
             + "  •  " + item.DelaySeconds + " s delay after close"
-            + (item.SyncOnCloseOnly ? "  •  no sync before launch" : "  •  sync before launch too");
+            + (item.SyncOnCloseOnly ? "  •  no sync before launch" : "  •  sync before launch too")
+            + "  •  " + item.Recovery.Describe();
         DetailRulesTextBlock.Text = item.SelectionRuleCount == 0
             ? "All files (no selection rules)"
             : item.SelectionRuleCount + " selection rule(s) in " + ConfigurationFileService.FileName;
@@ -181,21 +182,34 @@ public partial class MainWindow : Window
         {
             return;
         }
-        try
+        if (item.HasLauncher)
         {
-            if (item.HasLauncher)
+            if (StartLauncher(item))
             {
-                BackupSyncProcessRunner.StartShortcut(item.LauncherPath);
                 StatusFooterTextBlock.Text = "Started the launcher for " + item.DisplayName + ".";
-                return;
             }
-            BackupSyncProcessRunner.RunSyncOnly(App.Instance.PowerShellFolder, item.SourcePath);
+            return;
+        }
+        if (StartSyncOnly(item))
+        {
             StatusFooterTextBlock.Text = "Started the sync for " + item.DisplayName + " (no launcher shortcut found).";
         }
-        catch (Exception exception)
+    }
+
+    /// <summary>
+    /// Runs the sync and nothing else: this is what "Sync now" means, so the application is left alone even
+    /// when the configuration has a launcher shortcut (that one also starts the program and waits for it).
+    /// </summary>
+    private void SyncSelected_Click(object sender, RoutedEventArgs e)
+    {
+        ConfigurationListItem? item = ConfigurationsListBox.SelectedItem as ConfigurationListItem;
+        if (item is null || !item.CanSync)
         {
-            CrashLog.Write(exception);
-            MessageBox.Show(this, exception.Message, "BackupSync", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        if (StartSyncOnly(item))
+        {
+            StatusFooterTextBlock.Text = "Started the sync for " + item.DisplayName + ".";
         }
     }
 
@@ -238,11 +252,6 @@ public partial class MainWindow : Window
 
     // ── Details actions ────────────────────────────────────────────────────
 
-    private void SyncSelected_Click(object sender, RoutedEventArgs e)
-    {
-        ExecuteSelected();
-    }
-
     private void LaunchSelected_Click(object sender, RoutedEventArgs e)
     {
         ConfigurationListItem? item = ConfigurationsListBox.SelectedItem as ConfigurationListItem;
@@ -250,6 +259,31 @@ public partial class MainWindow : Window
         {
             return;
         }
+        if (StartLauncher(item))
+        {
+            StatusFooterTextBlock.Text = "Started the launcher for " + item.DisplayName + ".";
+        }
+    }
+
+    /// <summary>Starts the sync pass alone, without the application and without the post-close wait.</summary>
+    private bool StartSyncOnly(ConfigurationListItem item)
+    {
+        try
+        {
+            BackupSyncProcessRunner.RunSyncOnly(App.Instance.PowerShellFolder, item.SourcePath);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            CrashLog.Write(exception);
+            MessageBox.Show(this, exception.Message, "BackupSync", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+    }
+
+    /// <summary>Starts the launcher shortcut, or the launcher script when the shortcut is missing.</summary>
+    private bool StartLauncher(ConfigurationListItem item)
+    {
         try
         {
             if (item.HasLauncher)
@@ -260,12 +294,13 @@ public partial class MainWindow : Window
             {
                 BackupSyncProcessRunner.RunLauncher(App.Instance.PowerShellFolder, item.SourcePath);
             }
-            StatusFooterTextBlock.Text = "Started the launcher for " + item.DisplayName + ".";
+            return true;
         }
         catch (Exception exception)
         {
             CrashLog.Write(exception);
             MessageBox.Show(this, exception.Message, "BackupSync", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
         }
     }
 

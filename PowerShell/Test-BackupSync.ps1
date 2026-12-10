@@ -118,6 +118,45 @@ $r=Run @{A=$missing; B=$notThere}
 Assert ($r.Code -ne 0 -and -not (Test-Path -LiteralPath $notThere)) 'Unavailable destination stops without creating a false backup'
 $lock=[IO.File]::Open((Join-Path $q.A '.backup_sync.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try { $r=Run $q; Assert ($r.Code -ne 0) 'Concurrent runs are blocked by the source lock' } finally { $lock.Dispose() }
+# Recovery retention: "# Recovery: keep <n> runs|days" bounds .backup_sync_recovery, whose run folders
+# otherwise accumulate forever.
+function RunFolders([string]$Root) {
+    @(Get-ChildItem -LiteralPath (Join-Path $Root '.backup_sync_recovery') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^\d{8}-\d{6}-' } | Select-Object -ExpandProperty Name)
+}
+$retention=Pair 'recovery-retention' @('# Recovery: keep 1 runs')
+Put $retention.A 'doc.txt' 'one'
+$r=Run $retention; Good $r
+foreach ($side in @($retention.A,$retention.B)) {
+    foreach ($stale in @('20200101-000000-aaaaaaaa','20200102-000000-bbbbbbbb','20200103-000000-cccccccc')) {
+        $null=New-Item -ItemType Directory -Path (Join-Path $side (Join-Path '.backup_sync_recovery' $stale)) -Force
+    }
+}
+$null=New-Item -ItemType Directory -Path (Join-Path $retention.A '.backup_sync_recovery\not-a-run') -Force
+Put $retention.A 'doc.txt' 'source wins'; Put $retention.B 'doc.txt' 'destination loses'
+$r=Run $retention @('S'); Good $r
+Assert (@(RunFolders $retention.B).Count -eq 1) 'Recovery retention keeps only the newest run'
+Assert (-not (@(RunFolders $retention.B) -contains '20200101-000000-aaaaaaaa')) 'Recovery retention drops runs past the count limit'
+$leftRuns=@(RunFolders $retention.A)
+Write-Host ('Side A run folders: ' + ($leftRuns -join ', '))
+Assert ($leftRuns.Count -eq 1 -and -not ($leftRuns -contains '20200101-000000-aaaaaaaa') -and -not ($leftRuns -contains '20200102-000000-bbbbbbbb')) 'Recovery retention leaves at most one run folder on the side that wrote no copy'
+Assert (Test-Path -LiteralPath (Join-Path $retention.A '.backup_sync_recovery\not-a-run')) 'Recovery retention leaves folders it did not create'
+$old=(Get-Date).AddDays(-40).ToString('yyyyMMdd-HHmmss')+'-old00001'
+$fresh=(Get-Date).AddDays(-2).ToString('yyyyMMdd-HHmmss')+'-new00001'
+[IO.File]::WriteAllLines((Join-Path $retention.A 'backup_setup.txt'),[string[]]@($retention.B,'','0','# Recovery: keep 7 days'))
+foreach ($side in @($retention.A,$retention.B)) {
+    foreach ($name in @($old,$fresh)) {
+        $null=New-Item -ItemType Directory -Path (Join-Path $side (Join-Path '.backup_sync_recovery' $name)) -Force
+    }
+}
+$r=Run $retention; Good $r
+$leftRuns=@(RunFolders $retention.A)
+Assert (-not (Test-Path -LiteralPath (Join-Path $retention.A (Join-Path '.backup_sync_recovery' $old))) -and (Test-Path -LiteralPath (Join-Path $retention.A (Join-Path '.backup_sync_recovery' $fresh))) -and -not ($leftRuns -contains '20200103-000000-cccccccc')) 'Recovery retention in days keeps only runs inside the period'
+$unlimited=Pair 'recovery-unlimited'
+$null=New-Item -ItemType Directory -Path (Join-Path $unlimited.A '.backup_sync_recovery\20200101-000000-aaaaaaaa') -Force
+Put $unlimited.A 'doc.txt' 'one'
+$r=Run $unlimited; Good $r
+Assert (Test-Path -LiteralPath (Join-Path $unlimited.A '.backup_sync_recovery\20200101-000000-aaaaaaaa')) 'A configuration without the marker keeps every recovery run'
 # Run setup with deterministic answers, replacing only the folder picker and Read-Host.
 $setupPair=Pair 'setup'
 Remove-Item -LiteralPath (Join-Path $setupPair.A 'backup_setup.txt')

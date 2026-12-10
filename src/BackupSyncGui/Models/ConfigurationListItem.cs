@@ -25,6 +25,9 @@ public sealed class ConfigurationListItem
     /// <summary>True when the launcher must skip the sync before launch and sync after the app closes only.</summary>
     public bool SyncOnCloseOnly { get; init; }
 
+    /// <summary>Recovery retention as written in backup_setup.txt, shown in the details pane.</summary>
+    internal RecoveryRetention Recovery { get; init; } = RecoveryRetention.KeepEverything;
+
     public int SelectionRuleCount { get; init; }
 
     public string LauncherPath { get; init; } = string.Empty;
@@ -131,6 +134,7 @@ public sealed class ConfigurationListItem
                 ExecutableDisplayName = configuration.ExecutableDisplayName,
                 DelaySeconds = configuration.DelaySeconds,
                 SyncOnCloseOnly = configuration.SyncOnCloseOnly,
+                Recovery = configuration.Recovery,
                 SelectionRuleCount = configuration.SelectionRuleCount,
                 LauncherPath = launcherPath,
                 HasLauncher = hasLauncher,

@@ -29,7 +29,7 @@ public sealed class ExecutableOption
 /// </summary>
 public partial class SetupWizardWindow : Window
 {
-    private const int StepCount = 5;
+    private const int StepCount = 6;
 
     private const string InitializationFileName = "backup_init.txt";
 
@@ -42,6 +42,7 @@ public partial class SetupWizardWindow : Window
         "Application to launch",
         "Delay before synchronizing",
         "Selection rules",
+        "Recovery copies",
     };
 
     private static readonly string[] StepSubtitles =
@@ -51,6 +52,7 @@ public partial class SetupWizardWindow : Window
         "The launcher starts this application between the two sync passes. Manual sync skips launching.",
         "How long to wait after the application closes before the second sync starts.",
         "Optionally restrict which files take part in the sync.",
+        "How long to keep the copies of files the sync replaced. The setting lives in backup_setup.txt.",
     };
 
     private readonly ObservableCollection<ExecutableOption> _executableOptions = new ObservableCollection<ExecutableOption>();
@@ -66,6 +68,12 @@ public partial class SetupWizardWindow : Window
     private string _executableFullPath = string.Empty;
 
     private int _delaySeconds = 10;
+
+    private RecoveryRetention _recovery = RecoveryRetention.KeepEverything;
+
+    private int _recoveryRunCount = 20;
+
+    private int _recoveryDayCount = 30;
 
     private bool _reconfigureExisting;
 
@@ -93,6 +101,7 @@ public partial class SetupWizardWindow : Window
         ExecutableStepPanel.Visibility = step == 2 ? Visibility.Visible : Visibility.Collapsed;
         DelayStepPanel.Visibility = step == 3 ? Visibility.Visible : Visibility.Collapsed;
         FiltersStepPanel.Visibility = step == 4 ? Visibility.Visible : Visibility.Collapsed;
+        RecoveryStepPanel.Visibility = step == 5 ? Visibility.Visible : Visibility.Collapsed;
 
         StepTitleTextBlock.Text = StepTitles[step];
         StepSubtitleTextBlock.Text = StepSubtitles[step];
@@ -127,6 +136,16 @@ public partial class SetupWizardWindow : Window
                 RulesEditorControl.RulesText = ConfigurationFileService.DefaultRulesText;
             }
             RulesEditorControl.FocusEditor();
+        }
+        else if (step == 5)
+        {
+            RecoveryRunsValueTextBox.Text = _recoveryRunCount.ToString(CultureInfo.InvariantCulture);
+            RecoveryDaysValueTextBox.Text = _recoveryDayCount.ToString(CultureInfo.InvariantCulture);
+            RecoveryEverythingRadio.IsChecked = _recovery.IsUnlimited;
+            RecoveryRunsRadio.IsChecked = _recovery.Mode == RecoveryRetentionMode.KeepRuns;
+            RecoveryDaysRadio.IsChecked = _recovery.Mode == RecoveryRetentionMode.KeepDays;
+            RecoveryRunsValueTextBox.Focus();
+            RecoveryRunsValueTextBox.SelectAll();
         }
     }
 
@@ -172,8 +191,20 @@ public partial class SetupWizardWindow : Window
                     GoToStep(4);
                     return;
 
+                case 4:
+                    if (!RulesEditorControl.TryGetRules(out _, out string ruleError))
+                    {
+                        ShowMessage(ruleError);
+                        return;
+                    }
+                    GoToStep(5);
+                    return;
+
                 default:
-                    AttemptFinish();
+                    if (AdvanceFromRecovery())
+                    {
+                        AttemptFinish();
+                    }
                     return;
             }
         }
@@ -199,9 +230,11 @@ public partial class SetupWizardWindow : Window
 
     private void RulesEditorControl_SaveRequested(object? sender, EventArgs e)
     {
-        if (_step == StepCount - 1)
+        // Ctrl+S inside the rules editor used to finish the wizard; the recovery step now comes last, so it
+        // simply moves on and the rules are validated on the way out of step 5 (see Next_Click).
+        if (_step == StepCount - 2)
         {
-            AttemptFinish();
+            GoToStep(StepCount - 1);
         }
     }
 
@@ -271,6 +304,26 @@ public partial class SetupWizardWindow : Window
         }
 
         _reconfigureExisting = true;
+
+        // Keep a recovery limit the user set earlier instead of silently resetting it to "keep everything".
+        try
+        {
+            RecoveryRetention existing = ConfigurationFileService.Read(source).Recovery;
+            _recovery = existing;
+            if (existing.Mode == RecoveryRetentionMode.KeepRuns)
+            {
+                _recoveryRunCount = existing.Value;
+            }
+            if (existing.Mode == RecoveryRetentionMode.KeepDays)
+            {
+                _recoveryDayCount = existing.Value;
+            }
+        }
+        catch (Exception exception)
+        {
+            CrashLog.Write(exception);
+        }
+
         SourceInfoTextBlock.Text =
             "The existing configuration will be backed up as\n" +
             ConfigurationFileService.GetPath(source) + ".<timestamp>.bak\nand then overwritten.";
@@ -528,6 +581,51 @@ public partial class SetupWizardWindow : Window
 
     // ── Step 5: write everything ────────────────────────────────────────────
 
+    // ── Step 6: recovery retention ─────────────────────────────────────────
+
+    private bool AdvanceFromRecovery()
+    {
+        if (int.TryParse(RecoveryRunsValueTextBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int runs) &&
+            runs >= 1 && runs <= 5000)
+        {
+            _recoveryRunCount = runs;
+        }
+        if (int.TryParse(RecoveryDaysValueTextBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int days) &&
+            days >= 1 && days <= 5000)
+        {
+            _recoveryDayCount = days;
+        }
+
+        if (RecoveryRunsRadio.IsChecked == true)
+        {
+            if (runs < 1 || runs > 5000)
+            {
+                ShowMessage("Give the number of runs to keep as a whole number from 1 to 5000.");
+                RecoveryRunsValueTextBox.Focus();
+                RecoveryRunsValueTextBox.SelectAll();
+                return false;
+            }
+            _recovery = new RecoveryRetention(RecoveryRetentionMode.KeepRuns, runs);
+            return true;
+        }
+
+        if (RecoveryDaysRadio.IsChecked == true)
+        {
+            if (days < 1 || days > 5000)
+            {
+                ShowMessage("Give the number of days to keep as a whole number from 1 to 5000.");
+                RecoveryDaysValueTextBox.Focus();
+                RecoveryDaysValueTextBox.SelectAll();
+                return false;
+            }
+            _recovery = new RecoveryRetention(RecoveryRetentionMode.KeepDays, days);
+            return true;
+        }
+
+        _recovery = RecoveryRetention.KeepEverything;
+        return true;
+    }
+
     private void AttemptFinish()
     {
         if (!RulesEditorControl.TryGetRules(out List<string> rules, out string error))
@@ -551,6 +649,7 @@ public partial class SetupWizardWindow : Window
                 ExecutableLine = _executableLine,
                 ResolvedExecutablePath = _executableFullPath,
                 DelaySeconds = _delaySeconds,
+                Recovery = _recovery,
                 RuleLines = rules,
             };
 

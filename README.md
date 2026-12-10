@@ -27,9 +27,17 @@ the GUI only configures, monitors and starts them.
   it as well; `Start-BackupSync.ps1 -SkipPreSync` forces it for a single launch.
 * **Open source folder** / **Open destination folder** open the pair's folders in Explorer.
 * **Add configuration** asks the same questions as `Setup-BackupSync.ps1`: source folder,
-  destination folder, application to launch, delay before the second sync and the
-  selection rules. It writes the same `backup_setup.txt` (UTF-8 with BOM, CRLF) and creates
-  the same three shortcuts, so the result is interchangeable with the script.
+  destination folder, application to launch, delay before the second sync, the
+  selection rules and finally how long recovery copies are kept. It writes the same
+  `backup_setup.txt` (UTF-8 with BOM, CRLF) and creates the same three shortcuts, so the result is
+  interchangeable with the script.
+* **Recovery copies** are the versions of files the sync replaces or deletes; they are kept in
+  `.backup_sync_recovery\<run>\` on both sides. The last step of the wizard offers *keep every run*,
+  *keep only the last N runs* or *keep runs newer than N days*, stored as a
+  `# Recovery: keep 20 runs` / `# Recovery: keep 30 days` comment in `backup_setup.txt`. A file without
+  that comment — every configuration written before the setting existed — keeps everything, and the run
+  that is writing the copies is never removed. The details pane shows the choice and the run reports
+  what it pruned.
 * **Create synced copy** copies a folder into a new destination once and then registers the pair.
   It asks for the source and the destination folder, shows the source's `create_copy_setup.txt` in
   an editable box and asks whether to apply it — rules, `$` link rules for heavy data that stays in

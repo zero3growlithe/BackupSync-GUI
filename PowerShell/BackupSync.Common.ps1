@@ -205,6 +205,49 @@ function Recover([string]$Root,[string]$Relative,[string]$Expected) {
     [IO.File]::Copy($from,$to,$false)
     if ((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne $Expected) { throw "Recovery verification failed: $Relative" }
 }
+# Timestamp of a recovery run folder name ("yyyyMMdd-HHmmss-<guid>"), or $null when the name is not one.
+function RunStamp([string]$Name) {
+    if ($Name.Length -lt 15) { return $null }
+    $stamp=[DateTime]::MinValue
+    if ([DateTime]::TryParseExact($Name.Substring(0,15),'yyyyMMdd-HHmmss',[Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::None,[ref]$stamp)) { return $stamp }
+    return $null
+}
+# How long recovery copies are kept, from "# Recovery: keep <n> runs" or "# Recovery: keep <n> days" in
+# backup_setup.txt. A missing line means "keep everything", which is how it behaved before the setting
+# existed, so an older configuration file keeps every run.
+function ReadRecoveryRetention([string[]]$Lines) {
+    foreach ($line in $Lines) {
+        if ($line -notmatch '^\s*#\s*Recovery:\s*keep\s+(.+?)\s*$') { continue }
+        $value=$Matches[1]
+        if ($value -match '^(\d+)\s+runs?$') { return @{KeepRuns=[Math]::Max(1,[int]$Matches[1]); KeepDays=0} }
+        if ($value -match '^(\d+)\s+days?$') { return @{KeepRuns=0; KeepDays=[Math]::Max(1,[int]$Matches[1])} }
+        return @{KeepRuns=0; KeepDays=0}
+    }
+    @{KeepRuns=0; KeepDays=0}
+}
+# Removes the recovery run folders the limit no longer covers and returns how many went. Only folders named
+# like a run are considered, so anything else a user put in there survives; the run of this pass always does.
+function PruneRecovery([string]$Root,[string]$CurrentRunId,[int]$KeepRuns,[int]$KeepDays) {
+    if ($KeepRuns -le 0 -and $KeepDays -le 0) { return 0 }
+    $recovery=Join-Path $Root '.backup_sync_recovery'
+    if (-not (Test-Path -LiteralPath $recovery -PathType Container)) { return 0 }
+    # Names sort like timestamps, so descending order is newest first.
+    $sorted=@(Get-ChildItem -LiteralPath $recovery -Directory -Force -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending)
+    $cutoff=[DateTime]::Now.AddDays(-$KeepDays)
+    $removed=0; $kept=0
+    foreach ($item in $sorted) {
+        $stamp=RunStamp $item.Name
+        if ($null -eq $stamp) { continue }
+        if ($item.Name -eq $CurrentRunId) { $kept++; continue }
+        if ($KeepRuns -gt 0) {
+            if ($kept -lt $KeepRuns) { $kept++; continue }
+        } elseif ($stamp -ge $cutoff) { continue }
+        try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop; $removed++ }
+        catch { Write-Host ("Recovery folder could not be removed: {0} ({1})" -f $item.FullName,$_.Exception.Message) }
+    }
+    return $removed
+}
 function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string]$FromHash,$ToHash) {
     $from=LocalPath $FromRoot $Relative; $to=LocalPath $ToRoot $Relative
     AssertCurrent $from $FromHash; AssertCurrent $to $ToHash

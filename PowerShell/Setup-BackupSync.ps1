@@ -127,12 +127,22 @@ try {
         if ([string]::IsNullOrWhiteSpace($value)) { $delay=10; break }
         if ([int]::TryParse($value,[ref]$delay) -and $delay -ge 0) { break }
     }
+    # Recovery copies pile up in .backup_sync_recovery, so ask how long they are worth keeping. The answer is a
+    # comment line the engine reads with ReadRecoveryRetention; an empty answer keeps every run, as before.
+    $retention=$null
+    while ($true) {
+        $value=([string](Read-Host 'Recovery copies to keep: type ALL, a number of runs (for example 20 runs) or days (30 days) [ALL]')).Trim()
+        if ([string]::IsNullOrWhiteSpace($value) -or $value -ieq 'all') { $retention=$null; break }
+        if ($value -match '^(\d+)\s+runs?$') { $retention='# Recovery: keep '+$Matches[1]+' runs'; break }
+        if ($value -match '^(\d+)\s+days?$') { $retention='# Recovery: keep '+$Matches[1]+' days'; break }
+    }
     # The script location is a comment, never a positional config field.
     $engine=Join-Path $PSScriptRoot 'BackupSync.ps1'
     $lines=@($destination,$exe,[string]$delay,
         '# Optional rules below: + includes, - excludes; no rules means all files.',
-        '# Example: +Saves', '# Example: -**/cache/**', '# Example: -*.zip',
-        ('# Script: '+$engine))
+        '# Example: +Saves', '# Example: -**/cache/**', '# Example: -*.zip')
+    if ($null -ne $retention) { $lines+=$retention }
+    $lines+='# Script: '+$engine
     [IO.File]::WriteAllLines($config,[string[]]$lines,(New-Object Text.UTF8Encoding($true)))
     $shell=New-Object -ComObject WScript.Shell
     $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
