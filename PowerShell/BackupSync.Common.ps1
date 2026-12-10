@@ -47,6 +47,31 @@ function Selected([string]$Path) {
     foreach ($pattern in $script:Excludes) { if (Matches $Path $pattern) { return $false } }
     return $true
 }
+# The literal leading folders of a rule: '+src/app/**' -> 'src/app', '+*.zip' -> ''. A wildcard in the
+# first segment (or a rule without a slash, which matches at any depth) means no folder can be ruled out.
+function LiteralPrefix([string]$Pattern) {
+    if (-not $Pattern.Contains('/')) { return '' }
+    $literal=New-Object 'Collections.Generic.List[string]'
+    foreach ($segment in ($Pattern -split '/')) {
+        if ($segment.Contains('*') -or $segment.Contains('?')) { break }
+        $literal.Add($segment)
+    }
+    $literal -join '/'
+}
+# True when a selected path could live under this folder, so the snapshot only walks the folders the
+# rules reach. A filter that names one folder inside a large tree then costs that folder, not the tree.
+function Descendable([string]$Relative) {
+    foreach ($pattern in $script:Excludes) { if (Matches $Relative $pattern) { return $false } }
+    if ($script:Includes.Count -eq 0) { return $true }
+    foreach ($pattern in $script:Includes) {
+        $prefix=LiteralPrefix $pattern
+        if ($prefix -eq '') { return $true }
+        if ($Relative -eq $prefix) { return $true }
+        if ($Relative.StartsWith($prefix+'/',[StringComparison]::OrdinalIgnoreCase)) { return $true }
+        if ($prefix.StartsWith($Relative+'/',[StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
 function LocalPath([string]$Root,[string]$Relative) {
     $p=FullPath (Join-Path $Root $Relative.Replace('/','\'))
     if (-not $p.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe relative path: $Relative" }
@@ -98,7 +123,9 @@ function Snapshot([string]$Root,[hashtable]$Cache=$null) {
                 # A '$' rule on the folder itself means the destination holds one link for the whole tree,
                 # so its contents are neither compared nor walked.
                 if (IsLinked $rel) { continue }
-                $stack.Push($item.FullName)
+                # Folders no rule can select are not descended into at all: that is what makes a filter
+                # for one folder inside a large tree cost one folder instead of the whole tree.
+                if (Descendable $rel) { $stack.Push($item.FullName) }
                 if (Selected $rel) { $dirs[$rel]=$true }
             } elseif (Selected $rel) {
                 $length=$item.Length; $modified=$item.LastWriteTimeUtc

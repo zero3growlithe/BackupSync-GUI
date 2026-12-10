@@ -26,6 +26,13 @@ internal sealed class BackupConfiguration
 
     public int DelaySeconds { get; set; } = 10;
 
+    /// <summary>
+    /// True when the configuration carries the "# Launch: sync on close" marker: the launcher then starts
+    /// the application without synchronizing first and leaves the whole sync to the run after it closes.
+    /// It is a comment, so the setting stays invisible to the positional parser (and to older engines).
+    /// </summary>
+    public bool SyncOnCloseOnly { get; set; }
+
     /// <summary>Everything after the positional settings, minus the "# Script:" comment.</summary>
     public List<string> RuleLines { get; set; } = new List<string>();
 

@@ -21,6 +21,10 @@ the GUI only configures, monitors and starts them.
 * **F5 refreshes the list** — every source, destination and configuration file is re-checked,
   so a drive that was connected or disconnected while the window stayed open is reflected
   immediately.
+* **Sync only when the application closes** (checkbox in the details pane) launches the configured
+  application straight away and leaves the whole sync to the run after it closes. It is stored in
+  `backup_setup.txt` as a `# Launch: sync on close only` comment, so the launcher shortcut honours
+  it as well; `Start-BackupSync.ps1 -SkipPreSync` forces it for a single launch.
 * **Open source folder** / **Open destination folder** open the pair's folders in Explorer.
 * **Add configuration** asks the same questions as `Setup-BackupSync.ps1`: source folder,
   destination folder, application to launch, delay before the second sync and the
@@ -35,7 +39,8 @@ the GUI only configures, monitors and starts them.
   Developer Mode is on), and the copy waits for that answer. The copy streams its progress into the
   window and Explorer opens in the freshly filled destination. A last step then asks which executable
   the launcher should start between the two syncs and how long to wait after it closes; both are
-  written into the pair's configuration. Finishing creates the configuration, the shortcuts and the
+  written into the pair's configuration. The delay applies to the sync after the application
+  closes only — the sync before the launch, **Sync now**, **Sync only** and a preview never wait. Finishing creates the configuration, the shortcuts and the
   list entry, so **Sync now** keeps the pair current from then on.
 
   Paths Windows cannot represent (too long for the destination, an illegal character in a name, a

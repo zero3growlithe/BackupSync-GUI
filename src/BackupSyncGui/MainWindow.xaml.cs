@@ -113,7 +113,9 @@ public partial class MainWindow : Window
             : (Brush)FindResource("TextMutedBrush");
         DetailSourceTextBlock.Text = item.SourcePath;
         DetailDestinationTextBlock.Text = string.IsNullOrWhiteSpace(item.DestinationPath) ? "—" : item.DestinationPath;
-        DetailApplicationTextBlock.Text = item.ExecutableDisplayName + "  •  " + item.DelaySeconds + " s delay";
+        DetailApplicationTextBlock.Text = item.ExecutableDisplayName
+            + "  •  " + item.DelaySeconds + " s delay after close"
+            + (item.SyncOnCloseOnly ? "  •  no sync before launch" : "  •  sync before launch too");
         DetailRulesTextBlock.Text = item.SelectionRuleCount == 0
             ? "All files (no selection rules)"
             : item.SelectionRuleCount + " selection rule(s) in " + ConfigurationFileService.FileName;
@@ -121,6 +123,8 @@ public partial class MainWindow : Window
         DetailConfigurationTextBlock.Text = item.ErrorMessage ?? string.Empty;
         DetailConfigurationTextBlock.Visibility = item.IsValid ? Visibility.Collapsed : Visibility.Visible;
 
+        SyncOnCloseOnlyCheck.IsChecked = item.SyncOnCloseOnly;
+        SyncOnCloseOnlyCheck.IsEnabled = item.CanSync && !string.IsNullOrWhiteSpace(item.ExecutablePath);
         SyncSelectedButton.IsEnabled = item.CanSync;
         LaunchSelectedButton.IsEnabled = item.CanSync && !string.IsNullOrWhiteSpace(item.ExecutablePath);
         EditFiltersButton.IsEnabled = item.HasConfigurationFile;
@@ -257,6 +261,36 @@ public partial class MainWindow : Window
                 BackupSyncProcessRunner.RunLauncher(App.Instance.PowerShellFolder, item.SourcePath);
             }
             StatusFooterTextBlock.Text = "Started the launcher for " + item.DisplayName + ".";
+        }
+        catch (Exception exception)
+        {
+            CrashLog.Write(exception);
+            MessageBox.Show(this, exception.Message, "BackupSync", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>
+    /// Stores whether the launcher synchronizes before the application starts. The choice lives in the
+    /// configuration file as a "# Launch: sync on close only" comment, so every shortcut honours it too.
+    /// </summary>
+    private async void SyncOnCloseOnly_Click(object sender, RoutedEventArgs e)
+    {
+        ConfigurationListItem? item = ConfigurationsListBox.SelectedItem as ConfigurationListItem;
+        if (item is null || !item.HasConfigurationFile)
+        {
+            return;
+        }
+
+        try
+        {
+            BackupConfiguration configuration = ConfigurationFileService.Read(item.SourcePath);
+            configuration.SyncOnCloseOnly = SyncOnCloseOnlyCheck.IsChecked == true;
+            string engineScript = ScriptLocator.GetScriptPath(App.Instance.PowerShellFolder, ScriptLocator.EngineFileName);
+            ConfigurationFileService.Write(item.SourcePath, configuration, engineScript);
+            await RefreshAsync();
+            StatusFooterTextBlock.Text = configuration.SyncOnCloseOnly
+                ? "The launcher for " + item.DisplayName + " will synchronize only after the application closes."
+                : "The launcher for " + item.DisplayName + " will synchronize before and after the application.";
         }
         catch (Exception exception)
         {

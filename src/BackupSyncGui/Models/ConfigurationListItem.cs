@@ -22,6 +22,9 @@ public sealed class ConfigurationListItem
 
     public int DelaySeconds { get; init; } = 10;
 
+    /// <summary>True when the launcher must skip the sync before launch and sync after the app closes only.</summary>
+    public bool SyncOnCloseOnly { get; init; }
+
     public int SelectionRuleCount { get; init; }
 
     public string LauncherPath { get; init; } = string.Empty;
@@ -127,6 +130,7 @@ public sealed class ConfigurationListItem
                 ExecutablePath = configuration.ResolvedExecutablePath,
                 ExecutableDisplayName = configuration.ExecutableDisplayName,
                 DelaySeconds = configuration.DelaySeconds,
+                SyncOnCloseOnly = configuration.SyncOnCloseOnly,
                 SelectionRuleCount = configuration.SelectionRuleCount,
                 LauncherPath = launcherPath,
                 HasLauncher = hasLauncher,

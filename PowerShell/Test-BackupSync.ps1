@@ -187,6 +187,38 @@ $offlineDestination=Join-Path $script:TestRoot 'launcher-offline\missing-destina
 [IO.File]::WriteAllLines((Join-Path $offlineLauncher 'backup_setup.txt'),[string[]]@($offlineDestination,$quickExe,'0'))
 $out="`n" | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Start-BackupSync.ps1') -Source $offlineLauncher 2>&1
 Assert ($LASTEXITCODE -eq 2 -and ($out -join "`n").Contains('Launching the application without a pre-launch sync') -and ($out -join "`n").Contains('Application closed. Synchronizing changes')) 'Launcher continues while offline and waits after closing for retry or Enter'
+# A filter that reaches one folder must not walk the rest of the tree: a junction inside an unselected
+# folder used to stop the whole run, which is exactly the cost the pruning removes.
+$prunePair=Pair 'prune-scope' @('+wanted')
+Put $prunePair.A 'wanted/keep.txt' 'yes'
+Put $prunePair.A 'big/big1.txt' 'no'
+Put $prunePair.A 'big/deep/big2.txt' 'no'
+$outside=Join-Path $script:TestRoot 'prune-outside'; $null=New-Item -ItemType Directory -Path $outside -Force
+Put $outside 'x.txt' 'outside'
+$linked=$true
+try { $null=New-Item -ItemType Junction -Path (Join-Path $prunePair.A 'big/linked') -Target $outside -ErrorAction Stop }
+catch { $linked=$false }
+$r=Run $prunePair; Good $r
+Assert ((Content $prunePair.B 'wanted/keep.txt') -eq 'yes' -and -not (Test-Path -LiteralPath (Join-Path $prunePair.B 'big')) -and -not (Test-Path -LiteralPath (Join-Path $prunePair.B 'big/linked'))) ('A filter that names one folder walks only that folder (junction outside the selection: created='+$linked+')')
+$r=Run $prunePair @() @('-Preview'); Good $r
+Assert (-not ((Content $prunePair.B 'wanted/keep.txt') -eq 'changed') -and $r.Text.Contains('Preview only')) 'Pruned snapshots keep the preview read-only'
+# The delay belongs to the sync after the application closes; a manual run must not wait and the
+# launcher must skip the pre-launch wait but honour the wait after the close.
+$delayPair=Pair 'delay-scope'
+[IO.File]::WriteAllLines((Join-Path $delayPair.A 'backup_setup.txt'),[string[]]@($delayPair.B,$quickExe,'1'))
+$null=New-Item -ItemType Directory -Path (Join-Path $delayPair.A 'wanted') -Force
+Put $delayPair.A 'manual.txt' 'manual'
+$out=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Start-BackupSync.ps1') -Source $delayPair.A -SyncOnly 2>&1
+Assert ($LASTEXITCODE -eq 0 -and -not ($out -join "`n").Contains('Waiting') -and (Content $delayPair.B 'manual.txt') -eq 'manual') 'A manual sync never waits for the configured delay'
+$out=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Start-BackupSync.ps1') -Source $delayPair.A 2>&1
+Assert ($LASTEXITCODE -eq 0 -and (@($out | Select-String 'Waiting 1 seconds').Count -eq 1) -and (@($out | Select-String 'Sync complete').Count -eq 2)) 'The launcher skips the delay before the launch and waits only after the application closes'
+$markerPair=Pair 'launch-sync-on-close'
+[IO.File]::WriteAllLines((Join-Path $markerPair.A 'backup_setup.txt'),[string[]]@($markerPair.B,$quickExe,'0','# Launch: sync on close only'))
+Put $markerPair.A 'marked.txt' 'marked'
+$out=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Start-BackupSync.ps1') -Source $markerPair.A 2>&1
+Assert ($LASTEXITCODE -eq 0 -and ($out -join "`n").Contains('Launching without a pre-launch sync') -and (@($out | Select-String 'Sync complete').Count -eq 1) -and (Content $markerPair.A 'marked.txt') -eq 'marked') 'A "Launch: sync on close only" configuration launches without a pre-launch sync and syncs after the close'
+$out=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Start-BackupSync.ps1') -Source $delayPair.A -SkipPreSync 2>&1
+Assert ($LASTEXITCODE -eq 0 -and ($out -join "`n").Contains('Launching without a pre-launch sync') -and (@($out | Select-String 'Sync complete').Count -eq 1)) '-SkipPreSync skips the sync before the launch for one run'
 Write-Host "`n$script:Passed checks passed. Fixtures retained at $script:TestRoot"
 
 

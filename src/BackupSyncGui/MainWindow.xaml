@@ -169,6 +169,12 @@
                             <TextBlock Text="APPLICATION" Style="{StaticResource CaptionTextStyle}" />
                             <TextBlock x:Name="DetailApplicationTextBlock" FontSize="12" TextWrapping="Wrap" />
 
+                            <CheckBox x:Name="SyncOnCloseOnlyCheck"
+                                      Content="Sync only when the application closes"
+                                      Click="SyncOnCloseOnly_Click"
+                                      Margin="0,12,0,0"
+                                      ToolTip="Launch the application right away and synchronize once it closes, instead of synchronizing before the launch as well." />
+
                             <TextBlock Text="SELECTION RULES" Style="{StaticResource CaptionTextStyle}" />
                             <TextBlock x:Name="DetailRulesTextBlock" FontSize="12" TextWrapping="Wrap" />
                             <Button x:Name="EditFiltersButton" Content="Edit selection rules" Click="EditFilters_Click" Margin="0,7,0,0" HorizontalAlignment="Left" Padding="11,5" />

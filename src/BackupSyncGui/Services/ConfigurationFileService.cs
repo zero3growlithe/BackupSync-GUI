@@ -16,6 +16,9 @@ internal static class ConfigurationFileService
 {
     public const string FileName = "backup_setup.txt";
 
+    /// <summary>Comment the launcher looks for; see <see cref="BackupConfiguration.SyncOnCloseOnly"/>.</summary>
+    public const string SyncOnCloseOnlyMarker = "# Launch: sync on close only";
+
     private const string DefaultRuleComment =
         "# Optional rules below: + includes, - excludes; no rules means all files.\r\n" +
         "# Example: +Saves\r\n" +
@@ -88,6 +91,11 @@ internal static class ConfigurationFileService
                 configuration.ScriptComment = line.Trim();
                 continue;
             }
+            if (IsSyncOnCloseOnlyMarker(line))
+            {
+                configuration.SyncOnCloseOnly = true;
+                continue;
+            }
             configuration.RuleLines.Add(line);
         }
         while (configuration.RuleLines.Count > 0 &&
@@ -117,6 +125,10 @@ internal static class ConfigurationFileService
             configuration.DelaySeconds.ToString(CultureInfo.InvariantCulture),
         };
         lines.AddRange(configuration.RuleLines);
+        if (configuration.SyncOnCloseOnly)
+        {
+            lines.Add(SyncOnCloseOnlyMarker);
+        }
         lines.Add("# Script: " + engineScriptPath);
 
         string text = string.Join("\r\n", lines) + "\r\n";
@@ -207,6 +219,12 @@ internal static class ConfigurationFileService
             ruleLines.RemoveAt(ruleLines.Count - 1);
         }
         return true;
+    }
+
+    /// <summary>True for the "# Launch: sync on close only" comment the launcher reads.</summary>
+    public static bool IsSyncOnCloseOnlyMarker(string line)
+    {
+        return Regex.IsMatch(line, "^\\s*#\\s*Launch:\\s*sync\\s+on\\s+close", RegexOptions.IgnoreCase);
     }
 
     private static bool IsPositionalBoundary(string line)
