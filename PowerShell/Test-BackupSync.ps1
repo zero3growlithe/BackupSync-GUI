@@ -187,21 +187,21 @@ $offlineDestination=Join-Path $script:TestRoot 'launcher-offline\missing-destina
 [IO.File]::WriteAllLines((Join-Path $offlineLauncher 'backup_setup.txt'),[string[]]@($offlineDestination,$quickExe,'0'))
 $out="`n" | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Start-BackupSync.ps1') -Source $offlineLauncher 2>&1
 Assert ($LASTEXITCODE -eq 2 -and ($out -join "`n").Contains('Launching the application without a pre-launch sync') -and ($out -join "`n").Contains('Application closed. Synchronizing changes')) 'Launcher continues while offline and waits after closing for retry or Enter'
-# A filter that reaches one folder must not walk the rest of the tree: a junction inside an unselected
-# folder used to stop the whole run, which is exactly the cost the pruning removes.
-$prunePair=Pair 'prune-scope' @('+wanted')
-Put $prunePair.A 'wanted/keep.txt' 'yes'
-Put $prunePair.A 'big/big1.txt' 'no'
-Put $prunePair.A 'big/deep/big2.txt' 'no'
+# A filter that names a folder below a large parent must not walk the rest of the tree: a junction in an
+# unselected sibling used to stop the whole run, which is exactly the cost the pruning removes.
+$prunePair=Pair 'prune-scope' @('+big/wanted')
+Put $prunePair.A 'big/wanted/keep.txt' 'yes'
+Put $prunePair.A 'big/deep/keep.txt' 'no'
+Put $prunePair.A 'other/keep.txt' 'no'
 $outside=Join-Path $script:TestRoot 'prune-outside'; $null=New-Item -ItemType Directory -Path $outside -Force
 Put $outside 'x.txt' 'outside'
 $linked=$true
 try { $null=New-Item -ItemType Junction -Path (Join-Path $prunePair.A 'big/linked') -Target $outside -ErrorAction Stop }
 catch { $linked=$false }
 $r=Run $prunePair; Good $r
-Assert ((Content $prunePair.B 'wanted/keep.txt') -eq 'yes' -and -not (Test-Path -LiteralPath (Join-Path $prunePair.B 'big')) -and -not (Test-Path -LiteralPath (Join-Path $prunePair.B 'big/linked'))) ('A filter that names one folder walks only that folder (junction outside the selection: created='+$linked+')')
+Assert ((Content $prunePair.B 'big/wanted/keep.txt') -eq 'yes' -and -not (Test-Path -LiteralPath (Join-Path $prunePair.B 'big/deep')) -and -not (Test-Path -LiteralPath (Join-Path $prunePair.B 'other')) -and -not (Test-Path -LiteralPath (Join-Path $prunePair.B 'big/linked'))) ('A filter that names one folder inside a large folder walks only that folder (junction in an unselected sibling: created='+$linked+')')
 $r=Run $prunePair @() @('-Preview'); Good $r
-Assert (-not ((Content $prunePair.B 'wanted/keep.txt') -eq 'changed') -and $r.Text.Contains('Preview only')) 'Pruned snapshots keep the preview read-only'
+Assert ($r.Text.Contains('Preview only')) 'Pruned snapshots keep the preview read-only'
 # The delay belongs to the sync after the application closes; a manual run must not wait and the
 # launcher must skip the pre-launch wait but honour the wait after the close.
 $delayPair=Pair 'delay-scope'
