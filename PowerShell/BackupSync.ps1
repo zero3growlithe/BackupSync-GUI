@@ -2,10 +2,12 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true,Position=0)][string]$Source,
     [switch]$SyncOnly,[switch]$Preview,[switch]$RebuildBaseline,
-    [switch]$LaunchOnly,[switch]$SkipDelay,[switch]$Rehash)
+    [switch]$LaunchOnly,[switch]$SkipDelay,[switch]$Rehash,[string]$ProgressFile='')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'BackupSync.Common.ps1')
+# -ProgressFile lets a caller without a console of its own (the GUI's sync-all window) follow the run.
+if ($ProgressFile) { $script:SyncProgressFile=FullPath $ProgressFile }
 $locks=New-Object 'Collections.Generic.List[IDisposable]'
 $script:RunId=(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
 $script:DestinationUnavailable=$false
@@ -142,7 +144,28 @@ try {
         if ($side.Old.Count -ne $side.New.Count) { throw 'Files changed during review. Retry sync.' }
         foreach ($key in $side.Old.Keys) { if ((Hash $side.Old $key) -ne (Hash $side.New $key)) { throw "File changed during review: $key" } }
     }
+    # The run bar counts bytes as well as files: one 4 GB file and one 4 KB file are not the same wait, and a
+    # network destination is where that shows. The per-file bar underneath comes from CopyChecked.
+    $totalBytes=[long]0
     foreach ($op in $approved) {
+        if ($op.Action -eq 'ToDestination') { if ($left.Files.ContainsKey($op.Path)) { $totalBytes+=[long]$left.Files[$op.Path].Length } }
+        elseif ($op.Action -eq 'ToSource') { if ($right.Files.ContainsKey($op.Path)) { $totalBytes+=[long]$right.Files[$op.Path].Length } }
+    }
+    $doneBytes=[long]0
+    $runClock=[Diagnostics.Stopwatch]::StartNew()
+    Write-SyncProgress -Id 1 -Status ('{0} operation(s), {1} to move' -f $approved.Count,(Format-TransferSize $totalBytes)) -Percent 0 `
+        -Bytes 0 -TotalBytes $totalBytes -Files 0 -FileCount $approved.Count
+    for ($position=1; $position -le $approved.Count; $position++) {
+        $op=$approved[$position-1]
+        $size=[long]0
+        if ($op.Action -eq 'ToDestination') { if ($left.Files.ContainsKey($op.Path)) { $size=[long]$left.Files[$op.Path].Length } }
+        elseif ($op.Action -eq 'ToSource') { if ($right.Files.ContainsKey($op.Path)) { $size=[long]$right.Files[$op.Path].Length } }
+        $rate=Get-TransferRate $doneBytes $runClock.Elapsed.TotalSeconds
+        $percent=if ($totalBytes -gt 0) { [int](100*$doneBytes/$totalBytes) } else { [int](100*($position-1)/$approved.Count) }
+        $status='{0} of {1}: {2} ({3} of {4})' -f $position,$approved.Count,$op.Action,(Format-TransferSize $doneBytes),(Format-TransferSize $totalBytes)
+        if ($rate -gt 0 -and $totalBytes -gt $doneBytes) { $status+=(', about {0} left' -f (Format-Duration (($totalBytes-$doneBytes)/$rate))) }
+        Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $totalBytes `
+            -Files ($position-1) -FileCount $approved.Count -Current $op.Path
         switch ($op.Action) {
             'ToSource' { CopyChecked $Destination $Source $op.Path $op.RightHash $op.LeftHash }
             'ToDestination' { CopyChecked $Source $Destination $op.Path $op.LeftHash $op.RightHash }
@@ -158,7 +181,12 @@ try {
                 Write-Host "Deleted (recovery saved): $path"
             }
         }
+        $doneBytes+=$size
     }
+    Write-SyncProgress -Id 1 -Percent 100 -Bytes $doneBytes -TotalBytes $totalBytes `
+        -Files $approved.Count -FileCount $approved.Count -Force `
+        -Status ('{0} operation(s) done, {1} moved' -f $approved.Count,(Format-TransferSize $doneBytes))
+    Clear-SyncProgress 'done' 'Copy finished'
     foreach ($key in @(@($left.Dirs.Keys)+@($right.Dirs.Keys) | Sort-Object -Unique)) {
         foreach ($root in @($Source,$Destination)) { $null=New-Item -ItemType Directory -Path (LocalPath $root $key) -Force }
     }
@@ -186,6 +214,7 @@ try {
     $json=@{Schema=2; PairId=$pairId; Generation=($generation+1); Computers=$computers; Files=$newBase;
         LastSyncUtc=[DateTime]::UtcNow.ToString('o'); LastSource=$Source; LastDestination=$Destination} | ConvertTo-Json -Depth 8
     WriteState $Source $json; WriteState $Destination $json
+    Clear-SyncProgress 'done' ('Sync complete. {0} file operations.' -f $approved.Count)
     Write-Host "Sync complete. $($approved.Count) file operations; $pending unresolved file(s)."
     if ($pending -gt 0) { Write-Host 'Unresolved differences will be reviewed on the next run.' }
     if ($retention.KeepRuns -gt 0 -or $retention.KeepDays -gt 0) {
@@ -199,6 +228,7 @@ try {
     if (-not $script:DestinationUnavailable -and $null -ne $Destination) {
         try { $script:DestinationUnavailable=-not (Test-Path -LiteralPath $Destination -PathType Container) } catch { $script:DestinationUnavailable=$true }
     }
+    Clear-SyncProgress 'failed' $failure.Message
     Write-Host "Backup sync stopped: $($failure.Message)" -ForegroundColor Red
     if ($script:DestinationUnavailable) { exit 2 }
     exit 1

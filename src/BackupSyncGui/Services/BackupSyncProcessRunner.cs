@@ -66,11 +66,20 @@ internal static class BackupSyncProcessRunner
                ?? throw new InvalidOperationException("Windows PowerShell could not be started.");
     }
 
-    /// <summary>Mirrors the "Sync only" shortcut: sync without launching the application.</summary>
-    public static Process RunSyncOnly(string powerShellFolder, string sourceFolder)
+    /// <summary>
+    /// Mirrors the "Sync only" shortcut: sync without launching the application. When
+    /// <paramref name="progressFile"/> is given, the engine writes what it is doing there, because its bars
+    /// stay in its own console window.
+    /// </summary>
+    public static Process RunSyncOnly(string powerShellFolder, string sourceFolder, string? progressFile = null)
     {
         string startScript = ScriptLocator.GetScriptPath(powerShellFolder, ScriptLocator.StartScriptFileName);
-        return StartPowerShellScript(startScript, "-Source " + Quote(sourceFolder) + " -SyncOnly");
+        string extraArguments = "-Source " + Quote(sourceFolder) + " -SyncOnly";
+        if (!string.IsNullOrWhiteSpace(progressFile))
+        {
+            extraArguments += " -ProgressFile " + Quote(progressFile);
+        }
+        return StartPowerShellScript(startScript, extraArguments);
     }
 
     /// <summary>Mirrors the "Launcher" shortcut: pre-sync, launch, wait, post-sync.</summary>
@@ -105,6 +114,7 @@ internal static class BackupSyncProcessRunner
         bool copyEverything,
         bool skipInvalid,
         IProgress<string>? progress,
+        string? progressFile,
         CancellationToken cancellationToken)
     {
         string scriptPath = ScriptLocator.GetScriptPath(powerShellFolder, ScriptLocator.CopyScriptFileName);
@@ -118,6 +128,10 @@ internal static class BackupSyncProcessRunner
         if (skipInvalid)
         {
             arguments += " -SkipInvalid";
+        }
+        if (!string.IsNullOrWhiteSpace(progressFile))
+        {
+            arguments += " -ProgressFile " + Quote(progressFile);
         }
 
         ProcessStartInfo startInfo = new ProcessStartInfo

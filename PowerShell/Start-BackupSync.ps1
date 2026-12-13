@@ -1,12 +1,16 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory=$true,Position=0)][string]$Source,
-    [switch]$SyncOnly,[switch]$Preview,[switch]$RebuildBaseline,[switch]$Rehash,[switch]$SkipPreSync)
+    [switch]$SyncOnly,[switch]$Preview,[switch]$RebuildBaseline,[switch]$Rehash,[switch]$SkipPreSync,
+    [string]$ProgressFile='')
 $engine=Join-Path $PSScriptRoot 'BackupSync.ps1'
 $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $script:EngineExitCode=0
 function InvokeEngine([string[]]$ExtraArguments=@()) {
     $arguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$engine,'-Source',$Source)+$ExtraArguments
+    # Every engine call of this launch writes the same progress file, so the front-end can follow the whole
+    # sequence (pre-launch sync, then the sync after the application closes) without caring which call it is.
+    if ($ProgressFile) { $arguments+=@('-ProgressFile',$ProgressFile) }
     & $powershell @arguments
     $script:EngineExitCode=$LASTEXITCODE
 }

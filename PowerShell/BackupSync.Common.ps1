@@ -7,6 +7,176 @@ function Ask([string]$Message,[string[]]$Choices) {
     }
 }
 function FullPath([string]$Path) { [IO.Path]::GetFullPath($Path).TrimEnd('\','/') }
+# ── Progress ─────────────────────────────────────────────────────────────
+# Write-Progress draws a real bar in the console window the sync runs in, and does nothing at all when the
+# host has no user interface, so these can be called unconditionally. Two bars are used: id 1 for the whole
+# run (how many files are left) and id 2 for the file being copied right now (how many bytes are left, which
+# is what a big file over a slow network actually needs). id 3 reports the scanning passes.
+#
+# -ProgressFile additionally writes the same numbers as one JSON line, for a caller that has no console of
+# its own (the GUI's "sync all" window) to poll. Empty means "draw the bars and nothing else".
+$script:SyncProgressEnabled=$true
+$script:SyncProgressFile=''
+$script:SyncProgressSnapshot=@{Kind='idle'; Status=''; Percent=0; Files=0; FileCount=0; Bytes=[long]0; TotalBytes=[long]0;
+    Current=''; FilePercent=0; FileBytes=[long]0; FileTotalBytes=[long]0; UpdatedUtc=''}
+$script:SyncProgressFileWrittenAt=[DateTime]::MinValue
+
+# Anything at or above this size is copied and verified through a buffer so the bar can move. Below it the
+# native copy and Get-FileHash are faster than a managed loop and finish before a bar would be noticed.
+$script:SyncProgressCopyThreshold=8MB
+$script:SyncProgressBufferSize=4MB
+
+function Format-TransferSize([double]$Bytes) {
+    if ($Bytes -ge 1GB) { '{0:0.0} GB' -f ($Bytes/1GB) }
+    elseif ($Bytes -ge 1MB) { '{0:0.0} MB' -f ($Bytes/1MB) }
+    elseif ($Bytes -ge 1KB) { '{0:0} KB' -f ($Bytes/1KB) }
+    else { '{0:0} B' -f $Bytes }
+}
+function Format-Duration([double]$Seconds) {
+    if ($Seconds -lt 1) { 'less than a second' }
+    elseif ($Seconds -lt 90) { '{0:0} s' -f [Math]::Round($Seconds) }
+    elseif ($Seconds -lt 5400) { '{0:0} min' -f [Math]::Round($Seconds/60) }
+    else { '{0:0.0} h' -f ($Seconds/3600) }
+}
+# Bytes per second, or 0 while there is nothing to divide yet.
+function Get-TransferRate([long]$Bytes,[double]$Seconds) {
+    if ($Seconds -le 0 -or $Bytes -le 0) { return 0 }
+    $Bytes/$Seconds
+}
+# Writes one line of JSON at most every 300 ms: a poller three times a second needs no more, and the file is
+# read by another process that must never see it half written.
+function Write-ProgressFileIfDue {
+    if (-not $script:SyncProgressFile) { return }
+    $now=[DateTime]::UtcNow
+    if (($now-$script:SyncProgressFileWrittenAt).TotalMilliseconds -lt 300) { return }
+    $script:SyncProgressFileWrittenAt=$now
+    $script:SyncProgressSnapshot['UpdatedUtc']=$now.ToString('o')
+    try {
+        $json=$script:SyncProgressSnapshot | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($script:SyncProgressFile,$json,(New-Object Text.UTF8Encoding($false)))
+    } catch {
+        # A reader holding the file open must never stop a sync; the console bars still work.
+    }
+}
+function Write-SyncProgress {
+    param([string]$Status,[int]$Percent=-1,[int]$Id=1,[int]$ParentId=0,[string]$Activity='Backup sync',
+        [long]$Bytes=-1,[long]$TotalBytes=-1,[int]$Files=-1,[int]$FileCount=-1,[string]$Current='',
+        [long]$FileBytes=-1,[long]$FileTotalBytes=-1,[int]$FilePercent=-1,[switch]$Force)
+    if ($script:SyncProgressEnabled) {
+        $progress=@{Id=$Id; Activity=$Activity; Status=$Status}
+        if ($Percent -ge 0) { $progress['PercentComplete']=[Math]::Min(100,[Math]::Max(0,$Percent)) }
+        if ($ParentId -gt 0) { $progress['ParentId']=$ParentId }
+        Write-Progress @progress
+    }
+    $snapshot=$script:SyncProgressSnapshot
+    $snapshot['Kind']='run'
+    $snapshot['Status']=$Status
+    if ($Percent -ge 0) { $snapshot['Percent']=$Percent }
+    if ($Bytes -ge 0) { $snapshot['Bytes']=$Bytes }
+    if ($TotalBytes -ge 0) { $snapshot['TotalBytes']=$TotalBytes }
+    if ($Files -ge 0) { $snapshot['Files']=$Files }
+    if ($FileCount -ge 0) { $snapshot['FileCount']=$FileCount }
+    if ($Current) { $snapshot['Current']=$Current }
+    if ($FileBytes -ge 0) { $snapshot['FileBytes']=$FileBytes }
+    if ($FileTotalBytes -ge 0) { $snapshot['FileTotalBytes']=$FileTotalBytes }
+    if ($FilePercent -ge 0) { $snapshot['FilePercent']=$FilePercent }
+    # The file write is throttled to 300 ms, so the last update of a quick copy would otherwise be the one
+    # from a third of the way in. A caller that knows it is finished passes -Force.
+    if ($Force) { $script:SyncProgressFileWrittenAt=[DateTime]::MinValue }
+    Write-ProgressFileIfDue
+}
+# Empties the bars and leaves "done" (or "failed") in the progress file. Call it on every exit path, or a bar
+# hangs around on top of the closing message.
+function Clear-SyncProgress([string]$Kind='done',[string]$Status='Finished') {
+    if ($script:SyncProgressEnabled) {
+        Write-Progress -Id 2 -Activity 'Copying files' -Completed
+        Write-Progress -Id 3 -Activity 'Scanning files' -Completed
+        Write-Progress -Id 1 -Activity 'Backup sync' -Completed
+    }
+    $script:SyncProgressSnapshot['Kind']=$Kind
+    $script:SyncProgressSnapshot['Status']=$Status
+    $script:SyncProgressSnapshot['Current']=''
+    $script:SyncProgressSnapshot['FilePercent']=0
+    $script:SyncProgressFileWrittenAt=[DateTime]::MinValue
+    Write-ProgressFileIfDue
+}
+function CopyFileWithProgress([string]$From,[string]$To,[string]$Relative) {
+    $total=(Get-Item -LiteralPath $From -Force).Length
+    if ($total -lt $script:SyncProgressCopyThreshold) { [IO.File]::Copy($From,$To,$false); return }
+    $buffer=New-Object 'byte[]' $script:SyncProgressBufferSize
+    $source=$null; $target=$null; $copied=[long]0
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $lastWrite=[long]-1000
+    try {
+        $source=[IO.File]::Open($From,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        $target=[IO.File]::Open($To,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        while ($true) {
+            $read=$source.Read($buffer,0,$buffer.Length)
+            if ($read -le 0) { break }
+            $target.Write($buffer,0,$read)
+            $copied+=$read
+            if ($copied -ge $total -or $clock.ElapsedMilliseconds-$lastWrite -ge 250) {
+                $lastWrite=$clock.ElapsedMilliseconds
+                $percent=if ($total -gt 0) { [int](100*$copied/$total) } else { 100 }
+                $rate=Get-TransferRate $copied $clock.Elapsed.TotalSeconds
+                $remaining=if ($rate -gt 0) { ($total-$copied)/$rate } else { 0 }
+                $status='{0}: {1} of {2} ({3}%), {4}/s' -f
+                    $Relative,(Format-TransferSize $copied),(Format-TransferSize $total),$percent,(Format-TransferSize $rate)
+                # Below a second the estimate is noise; the bar itself says everything left to say.
+                if ($remaining -ge 1) { $status+=', about {0} left' -f (Format-Duration $remaining) }
+                Write-SyncProgress -Id 2 -ParentId 1 -Activity 'Copying files' -Status $status -Percent $percent `
+                    -Current $Relative -FileBytes $copied -FileTotalBytes $total -FilePercent $percent
+            }
+        }
+        # The verification below reads this file back; unflushed data would be read as zeroes.
+        $target.Flush($true)
+        Write-SyncProgress -Id 2 -ParentId 1 -Activity 'Copying files' -Percent 100 `
+            -Status ('{0}: copied {1}' -f $Relative,(Format-TransferSize $total)) `
+            -Current $Relative -FileBytes $total -FileTotalBytes $total -FilePercent 100 -Force
+    } finally {
+        if ($null -ne $target) { $target.Dispose() }
+        if ($null -ne $source) { $source.Dispose() }
+    }
+}
+# SHA256 of a file, reported byte by byte while it is read. Below the threshold it is simply Get-FileHash:
+# the same hash, without the managed loop.
+function Get-ContentHash([string]$Path,[string]$Relative,[string]$Phase='Reading') {
+    $total=(Get-Item -LiteralPath $Path -Force).Length
+    if ($total -lt $script:SyncProgressCopyThreshold) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+    $sha=[Security.Cryptography.SHA256]::Create()
+    $buffer=New-Object 'byte[]' $script:SyncProgressBufferSize
+    $stream=$null; $done=[long]0
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $lastWrite=[long]-1000
+    try {
+        $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        while ($true) {
+            $read=$stream.Read($buffer,0,$buffer.Length)
+            if ($read -le 0) { break }
+            $null=$sha.TransformBlock($buffer,0,$read,$buffer,0)
+            $done+=$read
+            if ($done -ge $total -or $clock.ElapsedMilliseconds-$lastWrite -ge 250) {
+                $lastWrite=$clock.ElapsedMilliseconds
+                $percent=if ($total -gt 0) { [int](100*$done/$total) } else { 100 }
+                $rate=Get-TransferRate $done $clock.Elapsed.TotalSeconds
+                $remaining=if ($rate -gt 0) { ($total-$done)/$rate } else { 0 }
+                $status='{0}: {1} {2} of {3} ({4}%)' -f
+                    $Relative,$Phase.ToLowerInvariant(),(Format-TransferSize $done),(Format-TransferSize $total),$percent
+                if ($remaining -ge 1) { $status+=', about {0} left' -f (Format-Duration $remaining) }
+                Write-SyncProgress -Id 2 -ParentId 1 -Activity $Phase -Status $status -Percent $percent `
+                    -Current $Relative -FileBytes $done -FileTotalBytes $total -FilePercent $percent
+            }
+        }
+        $null=$sha.TransformFinalBlock($buffer,0,0)
+        Write-SyncProgress -Id 2 -ParentId 1 -Activity $Phase -Percent 100 `
+            -Status ('{0}: {1} {2}' -f $Relative,$Phase.ToLowerInvariant(),(Format-TransferSize $total)) `
+            -Current $Relative -FileBytes $total -FileTotalBytes $total -FilePercent 100 -Force
+        ([BitConverter]::ToString($sha.Hash)).Replace('-','')
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+        $sha.Dispose()
+    }
+}
 function Reserved([string]$Path) {
     $parts=$Path -split '/'
     ($parts[0] -in @('backup_setup.txt','backup_init.txt','backup_version.txt','create_copy_setup.txt','.backup_sync_recovery','.backup_sync.lock') -or
@@ -111,6 +281,10 @@ function Test-CopyablePath([string]$Relative, [string]$SourceRoot, [string]$Dest
 function Snapshot([string]$Root,[hashtable]$Cache=$null) {
     $files=@{}; $dirs=@{}; $stack=New-Object 'Collections.Generic.Stack[string]'
     $stack.Push($Root)
+    # Only files whose metadata changed are read; the counters say how much that is, because a single
+    # changed 4 GB file is invisible for minutes otherwise.
+    $hashedFiles=0; $hashedBytes=[long]0
+    $scanClock=[Diagnostics.Stopwatch]::StartNew(); $lastScanWrite=[long]-1000
     while ($stack.Count -gt 0) {
         foreach ($item in @(Get-ChildItem -LiteralPath $stack.Pop() -Force -ErrorAction Stop)) {
             $rel=$item.FullName.Substring($Root.Length+1).Replace('\','/')
@@ -139,8 +313,14 @@ function Snapshot([string]$Root,[hashtable]$Cache=$null) {
                     $files[$rel]=$known
                 } else {
                     $before=Get-Item -LiteralPath $item.FullName -Force
-                    $hash=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
+                    $hash=(Get-ContentHash $item.FullName $rel 'Reading')
                     $after=Get-Item -LiteralPath $item.FullName -Force
+                    $hashedFiles++; $hashedBytes+=$length
+                    if ($scanClock.ElapsedMilliseconds-$lastScanWrite -ge 500) {
+                        $lastScanWrite=$scanClock.ElapsedMilliseconds
+                        Write-SyncProgress -Id 3 -Activity 'Scanning files' -Status ('{0}: {1} file(s) read, {2}' -f
+                            (Split-Path -Leaf $Root),$hashedFiles,(Format-TransferSize $hashedBytes))
+                    }
                     if ($before.Length -ne $after.Length -or $before.LastWriteTimeUtc -ne $after.LastWriteTimeUtc -or
                         $after.Length -ne $length -or $after.LastWriteTimeUtc -ne $modified) {
                         throw "File changed while scanning: $($item.FullName)"
@@ -194,7 +374,7 @@ function AssertCurrent([string]$Path,$Expected) {
         if (Test-Path -LiteralPath $Path) { throw "Path appeared after scan: $Path" }
     } else {
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "File disappeared: $Path" }
-        if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Expected) { throw "File changed after scan: $Path" }
+        if ((Get-ContentHash $Path ([IO.Path]::GetFileName($Path)) 'Checking') -ne $Expected) { throw "File changed after scan: $Path" }
     }
 }
 function Recover([string]$Root,[string]$Relative,[string]$Expected) {
@@ -254,8 +434,8 @@ function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string
     $null=New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force
     $temp=Join-Path (Split-Path -Parent $to) ('.backup-sync-tmp-'+[guid]::NewGuid().ToString('N'))
     try {
-        [IO.File]::Copy($from,$temp,$false)
-        if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -ne $FromHash) { throw "Copy verification failed: $Relative" }
+        CopyFileWithProgress $from $temp $Relative
+        if ((Get-ContentHash $temp $Relative 'Verifying') -ne $FromHash) { throw "Copy verification failed: $Relative" }
         AssertCurrent $from $FromHash; AssertCurrent $to $ToHash
         if ($null -ne $ToHash) {
             Recover $ToRoot $Relative $ToHash

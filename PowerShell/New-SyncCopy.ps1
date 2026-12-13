@@ -45,11 +45,13 @@ param(
     [Parameter(Mandatory = $true)][string]$Destination,
     [string]$SetupFile,
     [switch]$CopyAll,
-    [switch]$SkipInvalid
+    [switch]$SkipInvalid,
+    [string]$ProgressFile=''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'BackupSync.Common.ps1')
+if ($ProgressFile) { $script:SyncProgressFile=FullPath $ProgressFile }
 
 $locks = New-Object 'Collections.Generic.List[IDisposable]'
 $script:RunId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-copy-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -358,11 +360,34 @@ try {
     }
 
     # ── Copy the selected files, then create the links ────────────────────
+    # Sizes first, so the run bar can say how many bytes are left and not only how many files: a first copy
+    # of a game folder is a few huge files, and a file count would sit still for hours.
+    $sizes = @{}
+    $totalBytes = [long]0
     foreach ($rel in $files) {
+        $length = [long]0
+        $item = Get-Item -LiteralPath (LocalPath $Source $rel) -Force -ErrorAction SilentlyContinue
+        if ($null -ne $item) { $length = [long]$item.Length; $totalBytes += $length }
+        $sizes[$rel] = $length
+    }
+    $doneBytes = [long]0
+    $runClock = [Diagnostics.Stopwatch]::StartNew()
+    $position = 0
+    Write-SyncProgress -Id 1 -Status ('{0} file(s), {1} to copy' -f $files.Count, (Format-TransferSize $totalBytes)) -Percent 0 `
+        -Bytes 0 -TotalBytes $totalBytes -Files 0 -FileCount $files.Count
+    foreach ($rel in $files) {
+        $position++
+        $size = [long]$sizes[$rel]
+        $rate = Get-TransferRate $doneBytes $runClock.Elapsed.TotalSeconds
+        $percent = if ($totalBytes -gt 0) { [int](100 * $doneBytes / $totalBytes) } else { [int](100 * ($position - 1) / $files.Count) }
+        $status = '{0} of {1} file(s) ({2} of {3})' -f $position, $files.Count, (Format-TransferSize $doneBytes), (Format-TransferSize $totalBytes)
+        if ($rate -gt 0 -and $totalBytes -gt $doneBytes) { $status += (', about {0} left' -f (Format-Duration (($totalBytes - $doneBytes) / $rate))) }
+        Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $totalBytes `
+            -Files ($position - 1) -FileCount $files.Count -Current $rel
         $to = LocalPath $Destination $rel
         $script:Step = "copying '$rel' -> '$to' ($($to.Length) characters)"
         $from = LocalPath $Source $rel
-        $hash = (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash
+        $hash = (Get-ContentHash $from $rel 'Reading')
         $toHash = $null
         $existing = Get-Item -LiteralPath (LocalPath $Destination $rel) -Force -ErrorAction SilentlyContinue
         if ($null -ne $existing) {
@@ -370,11 +395,16 @@ try {
                 # a link sits where a real copy belongs now: drop it, the copy below recreates the path
                 Remove-Item -LiteralPath $existing.FullName -Force
             } else {
-                $toHash = (Get-FileHash -LiteralPath $existing.FullName -Algorithm SHA256).Hash
+                $toHash = (Get-ContentHash $existing.FullName $rel 'Reading')
             }
         }
         CopyChecked $Source $Destination $rel $hash $toHash
+        $doneBytes += $size
     }
+    Write-SyncProgress -Id 1 -Percent 100 -Bytes $doneBytes -TotalBytes $totalBytes `
+        -Files $files.Count -FileCount $files.Count -Force `
+        -Status ('{0} file(s) copied, {1}' -f $files.Count, (Format-TransferSize $doneBytes))
+    Clear-SyncProgress 'done' 'Copy finished'
     $linked = 0
     $pending = New-Object 'Collections.Generic.List[string]'
     foreach ($rel in $links) {
@@ -458,6 +488,7 @@ try {
     Write-Host 'No version baseline was written; the first sync establishes it.'
     exit 0
 } catch {
+    Clear-SyncProgress 'failed' $_.Exception.Message
     Write-Host "Create synced copy stopped: $($_.Exception.Message)" -ForegroundColor Red
     if ($script:Step) { Write-Host "  The copy stopped while $($script:Step)." -ForegroundColor Red }
     exit 1

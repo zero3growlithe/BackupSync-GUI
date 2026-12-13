@@ -159,6 +159,7 @@
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="150" />
                 </Grid.RowDefinitions>
 
@@ -209,8 +210,33 @@
                            Visibility="Collapsed"
                            Text="Copy progress" />
 
+                <!-- The copy keeps no console of its own, so these two bars are the only place the numbers show. -->
+                <StackPanel x:Name="CopyProgressPanel" Grid.Row="5" Margin="0,2,0,2" Visibility="Collapsed">
+                    <ProgressBar x:Name="CopyOverallProgressBar" Minimum="0" Maximum="100" Value="0" />
+                    <TextBlock x:Name="CopyOverallTextBlock"
+                               Margin="0,4,0,0"
+                               FontSize="11"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               Text="" />
+                    <ProgressBar x:Name="CopyFileProgressBar"
+                                 Style="{StaticResource FileProgressBarStyle}"
+                                 Margin="0,8,0,0"
+                                 Minimum="0"
+                                 Maximum="100"
+                                 Value="0"
+                                 Visibility="Collapsed" />
+                    <TextBlock x:Name="CopyFileTextBlock"
+                               Margin="0,4,0,0"
+                               FontSize="11"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               Text=""
+                               Visibility="Collapsed" />
+                </StackPanel>
+
                 <TextBox x:Name="CopyLogTextBox"
-                         Grid.Row="5"
+                         Grid.Row="6"
                          Style="{StaticResource MonoTextBoxStyle}"
                          IsReadOnly="True"
                          AcceptsReturn="True"

@@ -54,6 +54,11 @@ the GUI only configures, monitors and starts them.
   Paths Windows cannot represent (too long for the destination, an illegal character in a name, a
   reserved device name) stop the copy before a single file moves; the window then offers to copy
   everything else and exclude those paths from the pair.
+* **Progress while it runs** — a sync keeps its own console window (that is where the conflict questions
+  appear), so **Sync all** and **Create synced copy** follow a small JSON file the engine writes instead of
+  that output: one bar for the whole run (operations, bytes and the time left) and a second one for the file
+  being copied, read or verified at that moment. The numbers are the engine's own, so the window and the
+  console never disagree. `-ProgressFile` is the switch that connects the two.
 * **Existing configuration detected** — when the chosen source folder already contains
   `backup_setup.txt`, the wizard offers to either add that configuration to the list
   without touching it, or to configure it again and overwrite it (the old file is kept as

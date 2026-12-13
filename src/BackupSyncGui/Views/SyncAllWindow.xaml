@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Sync all"
         Width="620"
-        Height="380"
+        Height="440"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
@@ -16,6 +16,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -24,11 +25,35 @@
 
         <TextBlock x:Name="ProgressTextBlock"
                    Grid.Row="1"
-                   Margin="0,8,0,12"
+                   Margin="0,8,0,10"
                    Style="{StaticResource HintTextStyle}"
                    Text="Starting…" />
 
-        <Border Grid.Row="2"
+        <StackPanel Grid.Row="2" Margin="0,0,0,12">
+            <ProgressBar x:Name="OverallProgressBar" Minimum="0" Maximum="100" Value="0" />
+            <TextBlock x:Name="OverallTextBlock"
+                       Margin="0,4,0,0"
+                       FontSize="11"
+                       Foreground="{StaticResource TextMutedBrush}"
+                       TextTrimming="CharacterEllipsis"
+                       Text="" />
+            <ProgressBar x:Name="FileProgressBar"
+                         Style="{StaticResource FileProgressBarStyle}"
+                         Margin="0,8,0,0"
+                         Minimum="0"
+                         Maximum="100"
+                         Value="0"
+                         Visibility="Collapsed" />
+            <TextBlock x:Name="FileTextBlock"
+                       Margin="0,4,0,0"
+                       FontSize="11"
+                       Foreground="{StaticResource TextMutedBrush}"
+                       TextTrimming="CharacterEllipsis"
+                       Text=""
+                       Visibility="Collapsed" />
+        </StackPanel>
+
+        <Border Grid.Row="3"
                 Background="{StaticResource SurfaceBrush}"
                 BorderBrush="{StaticResource BorderBrush}"
                 BorderThickness="1"
@@ -36,7 +61,7 @@
             <ListBox x:Name="ResultsListBox" Style="{StaticResource ItemListBoxStyle}" ItemContainerStyle="{StaticResource CompactListBoxItemStyle}" />
         </Border>
 
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
             <TextBlock x:Name="NoteTextBlock"
                        VerticalAlignment="Center"
                        Margin="0,0,12,0"

@@ -182,6 +182,26 @@ Selected empty directories are created on both sides. Empty directories are neve
 
 Preview is read-only and does not acquire locks, launch the application, sleep, create directories, or update metadata. It can be run while another operation is active, but its results are only a view of what was readable during the scan.
 
+## Progress
+
+A sync and a first copy draw two bars in their console window:
+
+* **Backup sync** — the whole run: how many operations are done, how many bytes are behind and how many are
+  still to move, and an estimate of what is left. The estimate is measured over the run, so one big file
+  going to a network folder no longer looks like a hang.
+* **Copying files** — the file in hand right now: bytes copied, bytes total, the current rate and the time
+  that file still needs. The same bar reports **Reading** and **Verifying**, because hashing a large file
+  takes as long as copying it.
+
+Files smaller than 8 MB are copied and hashed with one native call, as before; anything larger goes through
+a 4 MB buffer so the bar can move. Both bars need a console: in a host without one they draw nothing and
+cost nothing.
+
+`-ProgressFile <path>` writes the same numbers as a single line of JSON, at most every 300 ms, for a caller
+that has no console of its own (the GUI's **Sync all** and **Create synced copy** windows read it).
+`Start-BackupSync.ps1` passes the switch on to every engine call it makes, so one file follows a whole
+launch: the sync before the application starts and the sync after it closes.
+
 ## Verification
 
 `Test-BackupSync.ps1` runs integration checks in newly created TEMP folders under Windows PowerShell 5.1. It covers two-way copying, clock differences, recovery, repeat conflicts, deletion approval, edit/delete conflicts, wildcard rules, empty folders, metadata recovery, multiple-PC histories, and wrapper argument forwarding. Test fixtures remain in TEMP for inspection.

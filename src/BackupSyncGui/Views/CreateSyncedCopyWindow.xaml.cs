@@ -6,6 +6,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Threading;
 using BackupSyncGui.Models;
 using BackupSyncGui.Services;
 
@@ -56,11 +57,17 @@ public partial class CreateSyncedCopyWindow : Window
 
     private CancellationTokenSource? _cancellation;
 
+    private readonly DispatcherTimer _progressTimer;
+
+    private string? _progressFilePath;
+
     private int _step;
 
     public CreateSyncedCopyWindow()
     {
         InitializeComponent();
+        _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        _progressTimer.Tick += ProgressTimer_Tick;
         ExecutableListBox.ItemsSource = _executableOptions;
         GoToStep(0);
     }
@@ -467,6 +474,8 @@ public partial class CreateSyncedCopyWindow : Window
         CopyLogTextBox.Text = string.Empty;
         CopyLogTextBox.Visibility = Visibility.Visible;
         CopyLogLabelTextBlock.Visibility = Visibility.Visible;
+        string progressFile = SyncProgressReader.CreatePath();
+        StartProgressPolling(progressFile);
         ShowMessage("Copying. Large folders take a while; the progress below is live.", isError: false);
 
         try
@@ -493,6 +502,7 @@ public partial class CreateSyncedCopyWindow : Window
                 copyEverything,
                 skipInvalid,
                 progress,
+                progressFile,
                 _cancellation.Token).ConfigureAwait(true);
 
             // A name Windows cannot write stops the copy before anything moves: offer to carry on without it.
@@ -541,8 +551,59 @@ public partial class CreateSyncedCopyWindow : Window
         {
             _running = false;
             SetBusyState(false);
+            StopProgressPolling();
+            SyncProgressReader.TryDelete(progressFile);
             _cancellation?.Dispose();
             _cancellation = null;
+        }
+    }
+
+    // ── Copy progress ──────────────────────────────────────────────────────
+
+    private void StartProgressPolling(string progressFile)
+    {
+        _progressFilePath = progressFile;
+        CopyProgressPanel.Visibility = Visibility.Visible;
+        CopyOverallProgressBar.Value = 0;
+        CopyOverallTextBlock.Text = string.Empty;
+        CopyFileProgressBar.Value = 0;
+        CopyFileProgressBar.Visibility = Visibility.Collapsed;
+        CopyFileTextBlock.Text = string.Empty;
+        CopyFileTextBlock.Visibility = Visibility.Collapsed;
+        _progressTimer.Start();
+    }
+
+    private void StopProgressPolling()
+    {
+        _progressTimer.Stop();
+        _progressFilePath = null;
+        CopyProgressPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void ProgressTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_progressFilePath is null)
+        {
+            return;
+        }
+        SyncProgress? current = SyncProgressReader.TryRead(_progressFilePath);
+        if (current is null)
+        {
+            return;
+        }
+        CopyOverallProgressBar.Value = Math.Clamp(current.Percent, 0, 100);
+        CopyOverallTextBlock.Text = current.Status;
+        if (current.HasCurrentFile)
+        {
+            CopyFileProgressBar.Visibility = Visibility.Visible;
+            CopyFileTextBlock.Visibility = Visibility.Visible;
+            CopyFileProgressBar.Value = Math.Clamp(current.FilePercent, 0, 100);
+            CopyFileTextBlock.Text = SyncProgressReader.DescribeCurrentFile(current);
+        }
+        else
+        {
+            CopyFileProgressBar.Visibility = Visibility.Collapsed;
+            CopyFileTextBlock.Visibility = Visibility.Collapsed;
         }
     }
 
