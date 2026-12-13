@@ -52,8 +52,9 @@ NewBytes $small 4096
 $progressFile=Join-Path $script:Root 'progress.json'
 $script:SyncProgressFile=$progressFile
 $script:SyncProgressCopyThreshold=0
-CopyFileWithProgress $source $target 'source.bin'
+$copiedHash=CopyFileWithProgress $source $target 'source.bin'
 AssertEqual (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash 'A buffered copy produces the same bytes as the source'
+AssertEqual (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash $copiedHash 'A buffered copy returns the hash of the bytes it wrote, so nobody has to read them again'
 AssertEqual (Get-Item -LiteralPath $source).Length (Get-Item -LiteralPath $target).Length 'A buffered copy produces the same length'
 $snapshot=ReadProgress $progressFile
 AssertEqual 'source.bin' $snapshot.Current 'The progress file names the file being copied'
@@ -98,7 +99,7 @@ NewBytes (Join-Path $pairSource 'large.bin') (9*1024*1024)
 $engineProgress=Join-Path $script:Root 'engine-progress.json'
 $arguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'BackupSync.ps1'),
     '-Source',$pairSource,'-SyncOnly','-SkipDelay','-ProgressFile',$engineProgress)
-$null='' | & $script:HostExe @arguments 2>&1
+$output=('' | & $script:HostExe @arguments 2>&1 | Out-String)
 Assert ($LASTEXITCODE -eq 0) 'A sync given -ProgressFile still succeeds'
 $snapshot=ReadProgress $engineProgress
 AssertEqual 'done' $snapshot.Kind 'The sync leaves "done" in the progress file when it finishes'
@@ -106,6 +107,16 @@ AssertEqual 100 $snapshot.Percent 'The finished run reads 100 percent'
 AssertEqual $snapshot.FileCount $snapshot.Files 'Every operation of the finished run is counted'
 Assert ($snapshot.TotalBytes -ge (9*1024*1024)) 'The run counted the bytes it moved'
 AssertEqual (Get-FileHash -LiteralPath (Join-Path $pairSource 'large.bin') -Algorithm SHA256).Hash (Get-FileHash -LiteralPath (Join-Path $pairDestination 'large.bin') -Algorithm SHA256).Hash 'The file the bar was following arrived intact'
+
+# The closing scan records the hash the copy produced instead of reading both files again, so that recorded
+# value has to be the real one: if it were wrong, the next run would copy the same bytes over again.
+$baseline=Get-Content -LiteralPath (Join-Path $pairSource 'backup_version.txt') -Raw -Encoding UTF8 | ConvertFrom-Json
+$recorded=$baseline.Files.PSObject.Properties['large.bin'].Value.Hash
+AssertEqual (Get-FileHash -LiteralPath (Join-Path $pairDestination 'large.bin') -Algorithm SHA256).Hash $recorded 'The baseline keeps the hash the copy itself produced'
+$output=('' | & $script:HostExe @arguments 2>&1 | Out-String)
+Assert ($LASTEXITCODE -eq 0 -and $output -match '0 file operations') 'A second sync of the same pair, which only compares metadata, copies nothing'
+$snapshot=ReadProgress $engineProgress
+AssertEqual 'done' $snapshot.Kind 'The second sync leaves "done" in the progress file too'
 
 # ── 7. The first copy reports the same way ──────────────────────────────
 $copySource=Join-Path $script:Root 'copy\source'

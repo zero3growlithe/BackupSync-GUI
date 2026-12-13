@@ -100,11 +100,15 @@ function Clear-SyncProgress([string]$Kind='done',[string]$Status='Finished') {
     $script:SyncProgressFileWrittenAt=[DateTime]::MinValue
     Write-ProgressFileIfDue
 }
+# Copies one file and returns the SHA256 of the bytes it moved, or $null below the threshold (where the
+# native copy is used and the caller hashes the result itself). Hashing on the way through means the source
+# is read once for both jobs - copying it and proving it was the file the scan approved.
 function CopyFileWithProgress([string]$From,[string]$To,[string]$Relative) {
     $total=(Get-Item -LiteralPath $From -Force).Length
-    if ($total -lt $script:SyncProgressCopyThreshold) { [IO.File]::Copy($From,$To,$false); return }
+    if ($total -lt $script:SyncProgressCopyThreshold) { [IO.File]::Copy($From,$To,$false); return $null }
     $buffer=New-Object 'byte[]' $script:SyncProgressBufferSize
     $source=$null; $target=$null; $copied=[long]0
+    $sha=[Security.Cryptography.SHA256]::Create()
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $lastWrite=[long]-1000
     try {
@@ -113,6 +117,7 @@ function CopyFileWithProgress([string]$From,[string]$To,[string]$Relative) {
         while ($true) {
             $read=$source.Read($buffer,0,$buffer.Length)
             if ($read -le 0) { break }
+            $null=$sha.TransformBlock($buffer,0,$read,$buffer,0)
             $target.Write($buffer,0,$read)
             $copied+=$read
             if ($copied -ge $total -or $clock.ElapsedMilliseconds-$lastWrite -ge 250) {
@@ -128,14 +133,18 @@ function CopyFileWithProgress([string]$From,[string]$To,[string]$Relative) {
                     -Current $Relative -FileBytes $copied -FileTotalBytes $total -FilePercent $percent
             }
         }
-        # The verification below reads this file back; unflushed data would be read as zeroes.
+        # The verification that follows reads this file back; unflushed data would be read as zeroes.
         $target.Flush($true)
+        $null=$sha.TransformFinalBlock($buffer,0,0)
+        $hash=([BitConverter]::ToString($sha.Hash)).Replace('-','')
         Write-SyncProgress -Id 2 -ParentId 1 -Activity 'Copying files' -Percent 100 `
             -Status ('{0}: copied {1}' -f $Relative,(Format-TransferSize $total)) `
             -Current $Relative -FileBytes $total -FileTotalBytes $total -FilePercent 100 -Force
+        $hash
     } finally {
         if ($null -ne $target) { $target.Dispose() }
         if ($null -ne $source) { $source.Dispose() }
+        $sha.Dispose()
     }
 }
 # SHA256 of a file, reported byte by byte while it is read. Below the threshold it is simply Get-FileHash:
@@ -383,7 +392,7 @@ function Recover([string]$Root,[string]$Relative,[string]$Expected) {
     $to=LocalPath $recovery $Relative
     $null=New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force
     [IO.File]::Copy($from,$to,$false)
-    if ((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne $Expected) { throw "Recovery verification failed: $Relative" }
+    if ((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne $Expected) { throw "File changed after scan: $Relative" }
 }
 # Timestamp of a recovery run folder name ("yyyyMMdd-HHmmss-<guid>"), or $null when the name is not one.
 function RunStamp([string]$Name) {
@@ -428,22 +437,32 @@ function PruneRecovery([string]$Root,[string]$CurrentRunId,[int]$KeepRuns,[int]$
     }
     return $removed
 }
+# Returns the hash both sides now hold, so the closing scan can record it instead of reading the file again.
 function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string]$FromHash,$ToHash) {
     $from=LocalPath $FromRoot $Relative; $to=LocalPath $ToRoot $Relative
-    AssertCurrent $from $FromHash; AssertCurrent $to $ToHash
+    # Cheap checks first: a file that vanished or a destination that appeared is a clear refusal, not a copy
+    # that ends in a lock violation. Neither reads the file.
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { throw "File disappeared: $from" }
+    if ($null -eq $ToHash -and (Test-Path -LiteralPath $to)) { throw "Path appeared after scan: $to" }
     $null=New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force
     $temp=Join-Path (Split-Path -Parent $to) ('.backup-sync-tmp-'+[guid]::NewGuid().ToString('N'))
     try {
-        CopyFileWithProgress $from $temp $Relative
+        # One read of the source does both jobs. The buffered copy hashes the bytes as they pass, so a source
+        # that changed under us is caught by comparing what was copied with what the scan approved. Hashing
+        # the source before and after the copy - what this used to do - read a large file four times over to
+        # answer one question, which is what made a first sync crawl and thrash the disk.
+        $copiedHash=CopyFileWithProgress $from $temp $Relative
+        if ($null -ne $copiedHash -and $copiedHash -ne $FromHash) { throw "File changed while it was being copied: $Relative" }
+        # The one read that stays: what was written is read back, because a bad write is not visible from
+        # this side of the disk.
         if ((Get-ContentHash $temp $Relative 'Verifying') -ne $FromHash) { throw "Copy verification failed: $Relative" }
-        AssertCurrent $from $FromHash; AssertCurrent $to $ToHash
         if ($null -ne $ToHash) {
             Recover $ToRoot $Relative $ToHash
-            AssertCurrent $to $ToHash
             [IO.File]::Replace($temp,$to,[System.Management.Automation.Language.NullString]::Value)
         } else { [IO.File]::Move($temp,$to) }
         Write-Host "Copied $Relative -> $to"
     } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
+    $FromHash
 }
 # Resolved target of a symbolic link/junction, or $null for an ordinary file.
 function LinkTargetOf([string]$Path) {

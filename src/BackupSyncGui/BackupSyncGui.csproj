@@ -9,7 +9,7 @@
     <LangVersion>12.0</LangVersion>
     <AssemblyName>BackupSyncGui</AssemblyName>
     <RootNamespace>BackupSyncGui</RootNamespace>
-    <Version>1.3.0</Version>
+    <Version>1.3.1</Version>
     <SourceRevisionId Condition="'$(SourceRevisionId)' == ''">local</SourceRevisionId>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <InformationalVersion>$(Version)+$(SourceRevisionId)</InformationalVersion>

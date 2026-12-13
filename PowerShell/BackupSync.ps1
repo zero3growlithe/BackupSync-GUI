@@ -153,6 +153,9 @@ try {
     }
     $doneBytes=[long]0
     $runClock=[Diagnostics.Stopwatch]::StartNew()
+    # Filled in by every copy with the hash it verified, so the closing scan can record it rather than
+    # reading the same bytes over again.
+    $copiedHashes=@{}
     Write-SyncProgress -Id 1 -Status ('{0} operation(s), {1} to move' -f $approved.Count,(Format-TransferSize $totalBytes)) -Percent 0 `
         -Bytes 0 -TotalBytes $totalBytes -Files 0 -FileCount $approved.Count
     for ($position=1; $position -le $approved.Count; $position++) {
@@ -167,8 +170,8 @@ try {
         Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $totalBytes `
             -Files ($position-1) -FileCount $approved.Count -Current $op.Path
         switch ($op.Action) {
-            'ToSource' { CopyChecked $Destination $Source $op.Path $op.RightHash $op.LeftHash }
-            'ToDestination' { CopyChecked $Source $Destination $op.Path $op.LeftHash $op.RightHash }
+            'ToSource' { $copiedHashes[$op.Path]=CopyChecked $Destination $Source $op.Path $op.RightHash $op.LeftHash }
+            'ToDestination' { $copiedHashes[$op.Path]=CopyChecked $Source $Destination $op.Path $op.LeftHash $op.RightHash }
             default {
                 $root=if ($op.Action -eq 'DeleteSource') { $Source } else { $Destination }
                 $other=if ($op.Action -eq 'DeleteSource') { $Destination } else { $Source }
@@ -190,9 +193,20 @@ try {
     foreach ($key in @(@($left.Dirs.Keys)+@($right.Dirs.Keys) | Sort-Object -Unique)) {
         foreach ($root in @($Source,$Destination)) { $null=New-Item -ItemType Directory -Path (LocalPath $root $key) -Force }
     }
-    # Every path this run touched is rehashed for the new baseline: a copy keeps the source's size and
-    # write time, so a cached hash for that path could otherwise still describe the file it replaced.
-    foreach ($op in $approved) { $null=$checkLeft.Files.Remove($op.Path); $null=$checkRight.Files.Remove($op.Path) }
+    # Every path this run touched gets a fresh record for the new baseline: a copy keeps the source's size and
+    # write time, so a stale entry could otherwise still describe the file it replaced. A copy has already
+    # hashed every byte it wrote, so that hash is recorded with each side's own size and write time instead of
+    # reading both files again - the closing scan of a 4 GB copy used to be another 8 GB of reads.
+    foreach ($op in $approved) {
+        $null=$checkLeft.Files.Remove($op.Path); $null=$checkRight.Files.Remove($op.Path)
+        if (-not $copiedHashes.ContainsKey($op.Path)) { continue }
+        foreach ($side in @(@{Files=$checkLeft.Files; Root=$Source},@{Files=$checkRight.Files; Root=$Destination})) {
+            $item=Get-Item -LiteralPath (LocalPath $side.Root $op.Path) -Force -ErrorAction SilentlyContinue
+            if ($null -eq $item) { continue }
+            $side.Files[$op.Path]=@{Hash=[string]$copiedHashes[$op.Path]; Length=[long]$item.Length;
+                Modified=$item.LastWriteTimeUtc.ToString('o')}
+        }
+    }
     $finalSourceCache=$null; $finalDestinationCache=$null
     if (-not $Rehash) { $finalSourceCache=$checkLeft.Files; $finalDestinationCache=$checkRight.Files }
     $finalLeft=Snapshot $Source $finalSourceCache; $finalRight=Snapshot $Destination $finalDestinationCache

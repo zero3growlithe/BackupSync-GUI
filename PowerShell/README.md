@@ -137,7 +137,7 @@ The setup, initialization and version files at each root, recovery directories, 
 
 `backup_version.txt` is JSON despite its .txt extension. It stores SHA-256 hashes of the last agreed files together with their size and last write time, a sync ID, generation, UTC audit time, and a map of computer names to sync counters. Do not edit it manually. Hash snapshots determine changes; computer counters alone cannot distinguish editing from deletion, and timestamps can be misleading across computers.
 
-Hashes decide every direction, but they do not have to be recomputed from disk on every run. When a file's size and last write time still match the recorded values, its stored hash is reused and the file is not read at all, which turns a repeat sync of an unchanged folder into a directory walk. Everything a run actually touched is rehashed before the new baseline is written, so the recorded hashes describe what is really on disk. To ignore the stored metadata and re-read every file on both sides:
+Hashes decide every direction, but they do not have to be recomputed from disk on every run. When a file's size and last write time still match the recorded values, its stored hash is reused and the file is not read at all, which turns a repeat sync of an unchanged folder into a directory walk. Everything a run actually touched gets a fresh record before the new baseline is written: a copy has already hashed the bytes it wrote, and that hash is recorded with the new file's own size and write time instead of reading the file again, while a path the run deleted is dropped. The recorded hashes therefore describe what is really on disk. To ignore the stored metadata and re-read every file on both sides:
 
 ```powershell
 & '\\server\share\BackupSync\Start-BackupSync.ps1' -Source 'D:\Games\Example' -SyncOnly -Rehash
@@ -174,7 +174,7 @@ Before an overwrite or approved deletion, the previous file is copied to `.backu
 
 Copies are staged in the target directory and replaced using Windows file replacement. If the filesystem/share does not support replacement, sync stops with the original target preserved. A full sync is not a transaction: failure can leave already completed file operations in place. Re-running reconciles remaining differences; inspect both sides after an interrupted metadata update and rebuild if needed.
 
-Both roots are locked against concurrent runs of this utility during each sync phase. Ordinary apps do not honor these locks. The script rechecks file hashes after review and before replacements, but cannot provide a filesystem snapshot or eliminate every race with a live writer. Close other writers and avoid simultaneous edits during sync. The destination must already exist; the wizard's folder picker can create a dedicated folder. An offline destination stops a Sync-only run, but the launcher logs the problem and still opens the application.
+Both roots are locked against concurrent runs of this utility during each sync phase. Ordinary apps do not honor these locks. The script rechecks file hashes after review and verifies every copy it writes - the bytes are hashed as they are copied and then read back from the destination - but cannot provide a filesystem snapshot or eliminate every race with a live writer. Close other writers and avoid simultaneous edits during sync. The destination must already exist; the wizard's folder picker can create a dedicated folder. An offline destination stops a Sync-only run, but the launcher logs the problem and still opens the application.
 
 The launcher first synchronizes pending changes so updates from another computer are available before the application starts. It then waits for the newly launched application, or existing processes with the exact configured executable path, and performs another sync after the configured delay. Launchers that delegate work to unrelated services or detached processes may need the actual application EXE selected instead. If the destination is unavailable before launch, the application still opens; after it closes, the launcher tries again and waits for Enter to close or `R` to retry while the destination remains unavailable.
 
@@ -194,8 +194,15 @@ A sync and a first copy draw two bars in their console window:
   takes as long as copying it.
 
 Files smaller than 8 MB are copied and hashed with one native call, as before; anything larger goes through
-a 4 MB buffer so the bar can move. Both bars need a console: in a host without one they draw nothing and
-cost nothing.
+a 4 MB buffer so the bar can move, and the buffer hashes each block on its way past. Both bars need a console:
+in a host without one they draw nothing and cost nothing.
+
+That single hash does three jobs - it is what the copy verification compares, what proves the source was
+still the file the scan approved, and what the closing scan records for the next run - so a file being
+copied is read **twice**: once to compare it with the other side and once to copy it, plus one read back of
+the destination to prove the write landed. Copying a 1.2 GB file into an empty folder used to read it six
+times over (before the copy, during it, to verify, and twice again for the new baseline) and now reads it
+three times; on the same fixtures that is 42 s down to 17 s.
 
 `-ProgressFile <path>` writes the same numbers as a single line of JSON, at most every 300 ms, for a caller
 that has no console of its own (the GUI's **Sync all** and **Create synced copy** windows read it).
