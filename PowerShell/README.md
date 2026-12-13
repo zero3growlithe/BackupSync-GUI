@@ -199,8 +199,8 @@ in a host without one they draw nothing and cost nothing.
 
 That single hash does three jobs - it is what the copy verification compares, what proves the source was
 still the file the scan approved, and what the closing scan records for the next run - so a file being
-copied is read **twice**: once to compare it with the other side and once to copy it, plus one read back of
-the destination to prove the write landed. Copying a 1.2 GB file into an empty folder used to read it six
+copied is read **three** times in total: once to compare it with the other side, once to copy it, and once
+more to read the copy back from the destination and prove the write landed. Copying a 1.2 GB file into an empty folder used to read it six
 times over (before the copy, during it, to verify, and twice again for the new baseline) and now reads it
 three times; on the same fixtures that is 42 s down to 17 s.
 
