@@ -19,6 +19,9 @@ public partial class MainWindow : Window
 {
     private readonly ObservableCollection<ConfigurationListItem> _items = new ObservableCollection<ConfigurationListItem>();
 
+    /// <summary>True while the details pane is only displaying values, so the field handlers write nothing.</summary>
+    private bool _fillingDetails;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -188,6 +191,81 @@ public partial class MainWindow : Window
         EditFiltersButton.IsEnabled = item.HasConfigurationFile;
         OpenSourceButton.IsEnabled = Directory.Exists(item.SourcePath);
         OpenDestinationButton.IsEnabled = !string.IsNullOrWhiteSpace(item.DestinationPath) && Directory.Exists(item.DestinationPath);
+        ShowWorkers(item);
+    }
+
+    /// <summary>
+    /// Fills the "files copied at once" list for the selected configuration. The guard keeps the
+    /// SelectionChanged handler from writing the file while the list is only being displayed.
+    /// </summary>
+    private void ShowWorkers(ConfigurationListItem item)
+    {
+        _fillingDetails = true;
+        try
+        {
+            WorkersCombo.Items.Clear();
+            for (int value = 1; value <= 8; value++)
+            {
+                WorkersCombo.Items.Add(value);
+            }
+            int workers = item.Workers < 1 ? 1 : item.Workers;
+            if (workers > 8)
+            {
+                WorkersCombo.Items.Add(workers);
+            }
+            WorkersCombo.SelectedItem = workers;
+            WorkersCombo.IsEnabled = item.CanSync;
+        }
+        finally
+        {
+            _fillingDetails = false;
+        }
+        DetailWorkersTextBlock.Text = DescribeWorkers(item.Workers);
+    }
+
+    /// <summary>One line explaining what the chosen number does, so the list is not just a number.</summary>
+    private static string DescribeWorkers(int workers)
+    {
+        if (workers <= 1)
+        {
+            return "Files are copied one at a time. Raise this when a sync spends most of its time waiting on the disk.";
+        }
+        return workers + " files are copied at the same time. Two to four suits an SSD; more than the disk can serve "
+            + "just makes every copy slower, and the deletions and conflict questions still run one at a time.";
+    }
+
+    /// <summary>
+    /// Stores the worker count as the "# Workers: N" comment in backup_setup.txt, which is where the engine
+    /// reads it. The guard is set while the details pane is only displaying the value.
+    /// </summary>
+    private async void Workers_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fillingDetails || WorkersCombo.SelectedItem is not int workers)
+        {
+            return;
+        }
+        ConfigurationListItem? item = ConfigurationsListBox.SelectedItem as ConfigurationListItem;
+        if (item is null || !item.HasConfigurationFile || workers == item.Workers)
+        {
+            return;
+        }
+
+        try
+        {
+            BackupConfiguration configuration = ConfigurationFileService.Read(item.SourcePath);
+            configuration.Workers = workers;
+            string engineScript = ScriptLocator.GetScriptPath(App.Instance.PowerShellFolder, ScriptLocator.EngineFileName);
+            ConfigurationFileService.Write(item.SourcePath, configuration, engineScript);
+            await RefreshAsync();
+            StatusFooterTextBlock.Text = workers <= 1
+                ? "BackupSync will copy one file at a time when synchronizing " + item.DisplayName + "."
+                : "BackupSync will copy " + workers + " files at once when synchronizing " + item.DisplayName + ".";
+        }
+        catch (Exception exception)
+        {
+            CrashLog.Write(exception);
+            MessageBox.Show(this, exception.Message, "BackupSync", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     // ── Selection ──────────────────────────────────────────────────────────

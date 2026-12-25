@@ -28,6 +28,9 @@ public sealed class ConfigurationListItem
     /// <summary>Recovery retention as written in backup_setup.txt, shown in the details pane.</summary>
     internal RecoveryRetention Recovery { get; init; } = RecoveryRetention.KeepEverything;
 
+    /// <summary>How many files the engine copies at once, from the "# Workers: N" comment.</summary>
+    public int Workers { get; init; } = 1;
+
     public int SelectionRuleCount { get; init; }
 
     public string LauncherPath { get; init; } = string.Empty;
@@ -135,6 +138,7 @@ public sealed class ConfigurationListItem
                 DelaySeconds = configuration.DelaySeconds,
                 SyncOnCloseOnly = configuration.SyncOnCloseOnly,
                 Recovery = configuration.Recovery,
+                Workers = configuration.Workers,
                 SelectionRuleCount = configuration.SelectionRuleCount,
                 LauncherPath = launcherPath,
                 HasLauncher = hasLauncher,

@@ -25,6 +25,9 @@ $script:SyncProgressFileWrittenAt=[DateTime]::MinValue
 # native copy and Get-FileHash are faster than a managed loop and finish before a bar would be noticed.
 $script:SyncProgressCopyThreshold=8MB
 $script:SyncProgressBufferSize=4MB
+# The "Copied <path> -> <to>" line comes from the thread that owns the console. A parallel copy silences it
+# here and prints the same line itself, because a worker's Write-Host has nowhere to go.
+$script:SyncCopyLog=$true
 
 function Format-TransferSize([double]$Bytes) {
     if ($Bytes -ge 1GB) { '{0:0.0} GB' -f ($Bytes/1GB) }
@@ -415,6 +418,15 @@ function ReadRecoveryRetention([string[]]$Lines) {
     }
     @{KeepRuns=0; KeepDays=0}
 }
+# How many files are copied at once, from "# Workers: <n>" in backup_setup.txt. A missing line means one,
+# which is what every configuration written before the setting existed gets, and what the engine did.
+function ReadWorkerCount([string[]]$Lines) {
+    foreach ($line in $Lines) {
+        if ($line -notmatch '^\s*#\s*Workers:\s*(\d+)\s*$') { continue }
+        return [Math]::Max(1,[Math]::Min(16,[int]$Matches[1]))
+    }
+    return 1
+}
 # Removes the recovery run folders the limit no longer covers and returns how many went. Only folders named
 # like a run are considered, so anything else a user put in there survives; the run of this pass always does.
 function PruneRecovery([string]$Root,[string]$CurrentRunId,[int]$KeepRuns,[int]$KeepDays) {
@@ -460,9 +472,86 @@ function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string
             Recover $ToRoot $Relative $ToHash
             [IO.File]::Replace($temp,$to,[System.Management.Automation.Language.NullString]::Value)
         } else { [IO.File]::Move($temp,$to) }
-        Write-Host "Copied $Relative -> $to"
+        if ($script:SyncCopyLog) { Write-Host "Copied $Relative -> $to" }
     } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
     $FromHash
+}
+
+# Copies the given files on a runspace pool and returns @{Hashes=<path, hash>}. Only the copies go wide:
+# every item is an independent path, and CopyChecked already writes its data through a per-path temp file,
+# so two workers can never touch the same destination. Everything that has to stay in order - the conflict
+# questions, the deletions with their recovery copy, the progress bars, the baseline - stays on the run thread.
+# A failure is rethrown after every worker has stopped, so no copy is still writing when the run gives up.
+function CopyCheckedParallel {
+    param([object[]]$Items,[int]$Workers,[string]$CommonScript,[string]$RunId,
+        [hashtable]$Sizes=@{},[long]$TotalBytes=0,[int]$FileCount=0,[int]$BaseFiles=0,[long]$BaseBytes=0)
+    $queue=[System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    foreach ($item in $Items) { $queue.Enqueue($item) }
+    $finished=[System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $worker={
+        param($CommonScript,$Queue,$Finished,$RunId)
+        . $CommonScript
+        $script:RunId=$RunId
+        # A worker draws no bars and writes no progress file: the run thread owns both, so two workers cannot
+        # overwrite each other's numbers. Its "Copied" line is printed by the run thread from this record.
+        $script:SyncProgressEnabled=$false
+        $script:SyncProgressFile=''
+        $script:SyncCopyLog=$false
+        $item=$null
+        while ($Queue.TryDequeue([ref]$item)) {
+            $record=@{Path=$item.Relative; ToRoot=$item.ToRoot; Ok=$true; Hash=$null; Error=''}
+            try { $record.Hash=CopyChecked $item.FromRoot $item.ToRoot $item.Relative $item.FromHash $item.ToHash }
+            catch { $record.Ok=$false; $record.Error=$_.Exception.Message }
+            $Finished.Enqueue($record)
+            $item=$null
+        }
+    }
+    # Results are collected as they arrive, not only after the join: the progress loop below already drains the
+    # queue, so a second drain at the end would find it empty and every hash would be lost.
+    $hashes=@{}; $failure=''
+    $pool=[runspacefactory]::CreateRunspacePool(1,$Workers)
+    $pool.Open()
+    $jobs=New-Object 'Collections.Generic.List[object]'
+    $doneFiles=$BaseFiles; $doneBytes=[long]$BaseBytes; $lastPath=''
+    try {
+        for ($index=0; $index -lt $Workers; $index++) {
+            $shell=[powershell]::Create()
+            $shell.RunspacePool=$pool
+            $null=$shell.AddScript($worker).AddArgument($CommonScript).AddArgument($queue).AddArgument($finished).AddArgument($RunId)
+            $jobs.Add(@{Shell=$shell; Handle=$shell.BeginInvoke()})
+        }
+        while ($true) {
+            $pending=0
+            foreach ($job in $jobs) { if (-not $job.Handle.IsCompleted) { $pending++ } }
+            $record=$null
+            while ($finished.TryDequeue([ref]$record)) {
+                $doneFiles++; $lastPath=$record.Path
+                if ($Sizes.ContainsKey($record.Path)) { $doneBytes+=[long]$Sizes[$record.Path] }
+                if ($record.Ok) {
+                    $hashes[$record.Path]=$record.Hash
+                    Write-Host ("Copied {0} -> {1}" -f $record.Path,(LocalPath $record.ToRoot $record.Path))
+                } elseif (-not $failure) { $failure=$record.Error }
+            }
+            $percent=if ($TotalBytes -gt 0) { [int](100*$doneBytes/$TotalBytes) } else { [int](100*$doneFiles/[Math]::Max(1,$FileCount)) }
+            $status='{0} of {1}: copying {2} at a time ({3} of {4})' -f $doneFiles,$FileCount,$Workers,(Format-TransferSize $doneBytes),(Format-TransferSize $TotalBytes)
+            Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $TotalBytes `
+                -Files $doneFiles -FileCount $FileCount -Current $lastPath
+            if ($pending -eq 0) { break }
+            Start-Sleep -Milliseconds 200
+        }
+        foreach ($job in $jobs) {
+            try { $null=$job.Shell.EndInvoke($job.Handle) }
+            catch { Write-Host ("A copy worker stopped: {0}" -f $_.Exception.Message) }
+            $job.Shell.Dispose()
+        }
+    } finally { $pool.Close(); $pool.Dispose() }
+    $record=$null
+    while ($finished.TryDequeue([ref]$record)) {
+        if ($record.Ok) { $hashes[$record.Path]=$record.Hash }
+        elseif (-not $failure) { $failure=$record.Error }
+    }
+    if ($failure) { throw $failure }
+    @{Hashes=$hashes}
 }
 # Resolved target of a symbolic link/junction, or $null for an ordinary file.
 function LinkTargetOf([string]$Path) {

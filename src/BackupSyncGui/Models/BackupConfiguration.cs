@@ -27,6 +27,12 @@ internal sealed class BackupConfiguration
     public int DelaySeconds { get; set; } = 10;
 
     /// <summary>
+    /// How many files the engine copies at once, from the "# Workers: N" comment. One means the plain
+    /// one-file-at-a-time loop, which is what every configuration written before the setting existed gets.
+    /// </summary>
+    public int Workers { get; set; } = 1;
+
+    /// <summary>
     /// True when the configuration carries the "# Launch: sync on close" marker: the launcher then starts
     /// the application without synchronizing first and leaves the whole sync to the run after it closes.
     /// It is a comment, so the setting stays invisible to the positional parser (and to older engines).

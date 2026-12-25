@@ -45,6 +45,13 @@ the GUI only configures, monitors and starts them.
     *Sync every configuration*, *Settings…* and *Exit*. With *Close to tray* off, closing the window
     ends the program.
   * **Change scripts folder…** points the app at a different copy of the PowerShell scripts.
+* **Files copied at once** (list in the details pane, 1 to 8) writes a `# Workers: N` comment into
+  `backup_setup.txt`. With more than one the engine copies that many files at the same time on a
+  runspace pool instead of one after another; deletions, conflict questions, progress and the baseline
+  stay on the main thread, because those have to happen in order. The number is clamped to 1..16, and
+  `BackupSync.ps1 -Workers N` / `Start-BackupSync.ps1 -Workers N` override it for a single run. Two to
+  four is the useful range on an SSD; copying more at once than the disk can serve makes the sync slower,
+  not faster, because the read of one file and the write of another then compete.
 * **Open source folder** / **Open destination folder** open the pair's folders in Explorer.
 * **Add configuration** asks the same questions as `Setup-BackupSync.ps1`: source folder,
   destination folder, application to launch, delay before the second sync, the

@@ -26,6 +26,9 @@ internal static class ConfigurationFileService
     /// </summary>
     public const string RecoveryMarkerPrefix = "# Recovery: keep ";
 
+    /// <summary>Comment the engine reads in ReadWorkerCount for the number of files copied at once.</summary>
+    public const string WorkersMarkerPrefix = "# Workers: ";
+
     private const string DefaultRuleComment =
         "# Optional rules below: + includes, - excludes; no rules means all files.\r\n" +
         "# Example: +Saves\r\n" +
@@ -108,6 +111,11 @@ internal static class ConfigurationFileService
                 configuration.Recovery = retention;
                 continue;
             }
+            if (TryParseWorkersMarker(line, out int workers))
+            {
+                configuration.Workers = workers;
+                continue;
+            }
             configuration.RuleLines.Add(line);
         }
         while (configuration.RuleLines.Count > 0 &&
@@ -144,6 +152,10 @@ internal static class ConfigurationFileService
         if (!configuration.Recovery.IsUnlimited)
         {
             lines.Add(FormatRecoveryMarker(configuration.Recovery));
+        }
+        if (configuration.Workers > 1)
+        {
+            lines.Add(FormatWorkersMarker(configuration.Workers));
         }
         lines.Add("# Script: " + engineScriptPath);
 
@@ -280,6 +292,40 @@ internal static class ConfigurationFileService
         {
             retention = new RecoveryRetention(RecoveryRetentionMode.KeepDays, Math.Max(1, dayCount));
             return true;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Builds the "# Workers: <n>" comment. BackupSync.Common.ps1 parses the same spelling in
+    /// ReadWorkerCount, and the engine clamps the number to 1..16 on its own.
+    /// </summary>
+    public static string FormatWorkersMarker(int workers)
+    {
+        int value = workers < 1 ? 1 : workers > 16 ? 16 : workers;
+        return WorkersMarkerPrefix + value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>True for a "# Workers: <n>" comment, whatever the number.</summary>
+    public static bool IsWorkersMarker(string line)
+    {
+        return TryParseWorkersMarker(line, out _);
+    }
+
+    /// <summary>Reads the worker count out of a "# Workers: <n>" comment, clamped to 1..16 like the engine.</summary>
+    public static bool TryParseWorkersMarker(string line, out int workers)
+    {
+        workers = 1;
+        Match match = Regex.Match(line, "^\\s*#\\s*Workers:\\s*(\\d+)\\s*$", RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        if (int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+        {
+            workers = Math.Max(1, Math.Min(16, parsed));
         }
 
         return true;

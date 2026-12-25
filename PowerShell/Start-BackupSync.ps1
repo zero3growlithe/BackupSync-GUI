@@ -1,8 +1,8 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory=$true,Position=0)][string]$Source,
     [switch]$SyncOnly,[switch]$Preview,[switch]$RebuildBaseline,[switch]$Rehash,[switch]$SkipPreSync,
-    [string]$ProgressFile='')
+    [string]$ProgressFile='',[int]$Workers=0)
 $engine=Join-Path $PSScriptRoot 'BackupSync.ps1'
 $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $script:EngineExitCode=0
@@ -11,6 +11,9 @@ function InvokeEngine([string[]]$ExtraArguments=@()) {
     # Every engine call of this launch writes the same progress file, so the front-end can follow the whole
     # sequence (pre-launch sync, then the sync after the application closes) without caring which call it is.
     if ($ProgressFile) { $arguments+=@('-ProgressFile',$ProgressFile) }
+    # -Workers is only passed on when it was given: without it the engine reads "# Workers: N" from
+    # backup_setup.txt, and a zero would be read as "use the marker".
+    if ($Workers -gt 0) { $arguments+=@('-Workers',$Workers) }
     & $powershell @arguments
     $script:EngineExitCode=$LASTEXITCODE
 }

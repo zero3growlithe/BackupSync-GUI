@@ -209,6 +209,17 @@ that has no console of its own (the GUI's **Sync all** and **Create synced copy*
 `Start-BackupSync.ps1` passes the switch on to every engine call it makes, so one file follows a whole
 launch: the sync before the application starts and the sync after it closes.
 
+`-Workers <n>` (or a `# Workers: n` comment in `backup_setup.txt`, which the GUI writes) copies several
+files at the same time on a runspace pool instead of one after another. Only the copies are spread out:
+the deletions with their recovery copy, the conflict questions, the progress bars and the baseline stay on
+the main thread, because each of those has to happen in order. A worker draws no bar and writes no progress
+file - the main thread publishes both from the completions it dequeues, so two workers cannot overwrite each
+other's numbers. A failed copy stops the run only after every worker has stopped, and the hash each worker
+returns is what the closing scan records, so the copied file is not read again. The number is clamped to
+1..16 and defaults to 1, which is the loop it always was. On the two-core test machine 304 files (four of
+them 9 MB) went from 11.8 s to 9.0 s with four workers; the useful range is 2-4, since more workers than the
+disk can serve spend their time waiting for each other.
+
 ## Verification
 
 `Test-BackupSync.ps1` runs integration checks in newly created TEMP folders under Windows PowerShell 5.1. It covers two-way copying, clock differences, recovery, repeat conflicts, deletion approval, edit/delete conflicts, wildcard rules, empty folders, metadata recovery, multiple-PC histories, and wrapper argument forwarding. Test fixtures remain in TEMP for inspection.

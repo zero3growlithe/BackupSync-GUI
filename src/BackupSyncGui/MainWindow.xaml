@@ -185,6 +185,23 @@
                             <TextBlock x:Name="DetailRulesTextBlock" FontSize="12" TextWrapping="Wrap" />
                             <Button x:Name="EditFiltersButton" Content="Edit selection rules" Click="EditFilters_Click" Margin="0,7,0,0" HorizontalAlignment="Left" Padding="11,5" />
 
+                            <TextBlock Text="COPYING" Style="{StaticResource CaptionTextStyle}" />
+                            <StackPanel Orientation="Horizontal">
+                                <ComboBox x:Name="WorkersCombo"
+                                          Width="70"
+                                          SelectionChanged="Workers_SelectionChanged"
+                                          ToolTip="How many files the engine copies at the same time. One is the plain one-at-a-time loop; more overlaps the disk waits and the hash of one file with the copy of another." />
+                                <TextBlock Text="files copied at once"
+                                           Margin="9,0,0,0"
+                                           VerticalAlignment="Center"
+                                           FontSize="12" />
+                            </StackPanel>
+                            <TextBlock x:Name="DetailWorkersTextBlock"
+                                       Margin="0,5,0,0"
+                                       FontSize="11"
+                                       TextWrapping="Wrap"
+                                       Foreground="{StaticResource TextMutedBrush}" />
+
                             <TextBlock x:Name="DetailConfigurationTextBlock"
                                        Margin="0,14,0,0"
                                        FontSize="12"

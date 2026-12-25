@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true,Position=0)][string]$Source,
     [switch]$SyncOnly,[switch]$Preview,[switch]$RebuildBaseline,
-    [switch]$LaunchOnly,[switch]$SkipDelay,[switch]$Rehash,[string]$ProgressFile='')
+    [switch]$LaunchOnly,[switch]$SkipDelay,[switch]$Rehash,[string]$ProgressFile='',[int]$Workers=0)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'BackupSync.Common.ps1')
@@ -20,6 +20,19 @@ function LaunchConfiguredApplication([string]$Executable) {
         $running=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -eq $Executable } catch { $false } })
         if ($running.Count -gt 0) { $running | Wait-Process -ErrorAction SilentlyContinue }
     } while ($running.Count -gt 0)
+}
+# A deletion with its recovery copy and its two "still the file the scan approved" checks. It stays on the run
+# thread even when the copies are spread over a pool: it asks its own question and writes a recovery copy first.
+function Remove-ApprovedOp($op) {
+    $root=if ($op.Action -eq 'DeleteSource') { $Source } else { $Destination }
+    $other=if ($op.Action -eq 'DeleteSource') { $Destination } else { $Source }
+    $expected=if ($op.Action -eq 'DeleteSource') { $op.LeftHash } else { $op.RightHash }
+    $path=LocalPath $root $op.Path
+    AssertCurrent (LocalPath $other $op.Path) $null; AssertCurrent $path $expected
+    Recover $root $op.Path $expected
+    AssertCurrent (LocalPath $other $op.Path) $null; AssertCurrent $path $expected
+    Remove-Item -LiteralPath $path -Force
+    Write-Host "Deleted (recovery saved): $path"
 }
 try {
     $Source=FullPath (Resolve-Path -LiteralPath $Source).ProviderPath
@@ -41,6 +54,8 @@ try {
     }
     SetSelectionRules $lines $index
     $retention=ReadRecoveryRetention $lines
+    # "# Workers: N" opts a configuration into copying several files at once; -Workers overrides it.
+    $workerCount=if ($Workers -gt 0) { [Math]::Max(1,[Math]::Min(16,$Workers)) } else { ReadWorkerCount $lines }
     if ($LaunchOnly) {
         if (-not $exe) { Write-Host 'No executable configured; nothing to launch.'; exit 3 }
         $exe=[Environment]::ExpandEnvironmentVariables($exe)
@@ -158,33 +173,57 @@ try {
     $copiedHashes=@{}
     Write-SyncProgress -Id 1 -Status ('{0} operation(s), {1} to move' -f $approved.Count,(Format-TransferSize $totalBytes)) -Percent 0 `
         -Bytes 0 -TotalBytes $totalBytes -Files 0 -FileCount $approved.Count
-    for ($position=1; $position -le $approved.Count; $position++) {
-        $op=$approved[$position-1]
-        $size=[long]0
-        if ($op.Action -eq 'ToDestination') { if ($left.Files.ContainsKey($op.Path)) { $size=[long]$left.Files[$op.Path].Length } }
-        elseif ($op.Action -eq 'ToSource') { if ($right.Files.ContainsKey($op.Path)) { $size=[long]$right.Files[$op.Path].Length } }
-        $rate=Get-TransferRate $doneBytes $runClock.Elapsed.TotalSeconds
-        $percent=if ($totalBytes -gt 0) { [int](100*$doneBytes/$totalBytes) } else { [int](100*($position-1)/$approved.Count) }
-        $status='{0} of {1}: {2} ({3} of {4})' -f $position,$approved.Count,$op.Action,(Format-TransferSize $doneBytes),(Format-TransferSize $totalBytes)
-        if ($rate -gt 0 -and $totalBytes -gt $doneBytes) { $status+=(', about {0} left' -f (Format-Duration (($totalBytes-$doneBytes)/$rate))) }
-        Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $totalBytes `
-            -Files ($position-1) -FileCount $approved.Count -Current $op.Path
-        switch ($op.Action) {
-            'ToSource' { $copiedHashes[$op.Path]=CopyChecked $Destination $Source $op.Path $op.RightHash $op.LeftHash }
-            'ToDestination' { $copiedHashes[$op.Path]=CopyChecked $Source $Destination $op.Path $op.LeftHash $op.RightHash }
-            default {
-                $root=if ($op.Action -eq 'DeleteSource') { $Source } else { $Destination }
-                $other=if ($op.Action -eq 'DeleteSource') { $Destination } else { $Source }
-                $expected=if ($op.Action -eq 'DeleteSource') { $op.LeftHash } else { $op.RightHash }
-                $path=LocalPath $root $op.Path
-                AssertCurrent (LocalPath $other $op.Path) $null; AssertCurrent $path $expected
-                Recover $root $op.Path $expected
-                AssertCurrent (LocalPath $other $op.Path) $null; AssertCurrent $path $expected
-                Remove-Item -LiteralPath $path -Force
-                Write-Host "Deleted (recovery saved): $path"
-            }
+    # A path is either copied or deleted, never both, so the two groups are independent: the copies are what
+    # gets widened onto a runspace pool, and the deletions keep their own question and recovery copy on the
+    # run thread. With one worker this is the loop it always was.
+    $copyOps=New-Object 'Collections.Generic.List[object]'
+    $deleteOps=New-Object 'Collections.Generic.List[object]'
+    foreach ($op in $approved) {
+        if ($op.Action -eq 'ToSource' -or $op.Action -eq 'ToDestination') { $copyOps.Add($op) } else { $deleteOps.Add($op) }
+    }
+    if ($workerCount -gt 1 -and $copyOps.Count -gt 1) {
+        $sizes=@{}
+        foreach ($op in $copyOps) {
+            if ($op.Action -eq 'ToDestination' -and $left.Files.ContainsKey($op.Path)) { $sizes[$op.Path]=[long]$left.Files[$op.Path].Length }
+            elseif ($op.Action -eq 'ToSource' -and $right.Files.ContainsKey($op.Path)) { $sizes[$op.Path]=[long]$right.Files[$op.Path].Length }
         }
-        $doneBytes+=$size
+        $items=New-Object 'Collections.Generic.List[object]'
+        foreach ($op in $copyOps) {
+            if ($op.Action -eq 'ToSource') { $items.Add(@{FromRoot=$Destination;ToRoot=$Source;Relative=$op.Path;FromHash=$op.RightHash;ToHash=$op.LeftHash}) }
+            else { $items.Add(@{FromRoot=$Source;ToRoot=$Destination;Relative=$op.Path;FromHash=$op.LeftHash;ToHash=$op.RightHash}) }
+        }
+        $copied=CopyCheckedParallel -Items $items.ToArray() -Workers $workerCount `
+            -CommonScript (Join-Path $PSScriptRoot 'BackupSync.Common.ps1') -RunId $script:RunId `
+            -Sizes $sizes -TotalBytes $totalBytes -FileCount $approved.Count
+        foreach ($key in @($copied.Hashes.Keys)) { $copiedHashes[$key]=$copied.Hashes[$key] }
+        $doneBytes=$totalBytes
+        $position=$copyOps.Count
+        foreach ($op in $deleteOps) {
+            $position++
+            Remove-ApprovedOp $op
+            Write-SyncProgress -Id 1 -Percent 100 -Bytes $doneBytes -TotalBytes $totalBytes `
+                -Files $position -FileCount $approved.Count -Current $op.Path `
+                -Status ('{0} of {1}: {2}' -f $position,$approved.Count,$op.Action)
+        }
+    } else {
+        for ($position=1; $position -le $approved.Count; $position++) {
+            $op=$approved[$position-1]
+            $size=[long]0
+            if ($op.Action -eq 'ToDestination') { if ($left.Files.ContainsKey($op.Path)) { $size=[long]$left.Files[$op.Path].Length } }
+            elseif ($op.Action -eq 'ToSource') { if ($right.Files.ContainsKey($op.Path)) { $size=[long]$right.Files[$op.Path].Length } }
+            $rate=Get-TransferRate $doneBytes $runClock.Elapsed.TotalSeconds
+            $percent=if ($totalBytes -gt 0) { [int](100*$doneBytes/$totalBytes) } else { [int](100*($position-1)/$approved.Count) }
+            $status='{0} of {1}: {2} ({3} of {4})' -f $position,$approved.Count,$op.Action,(Format-TransferSize $doneBytes),(Format-TransferSize $totalBytes)
+            if ($rate -gt 0 -and $totalBytes -gt $doneBytes) { $status+=(', about {0} left' -f (Format-Duration (($totalBytes-$doneBytes)/$rate))) }
+            Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $totalBytes `
+                -Files ($position-1) -FileCount $approved.Count -Current $op.Path
+            switch ($op.Action) {
+                'ToSource' { $copiedHashes[$op.Path]=CopyChecked $Destination $Source $op.Path $op.RightHash $op.LeftHash }
+                'ToDestination' { $copiedHashes[$op.Path]=CopyChecked $Source $Destination $op.Path $op.LeftHash $op.RightHash }
+                default { Remove-ApprovedOp $op }
+            }
+            $doneBytes+=$size
+        }
     }
     Write-SyncProgress -Id 1 -Percent 100 -Bytes $doneBytes -TotalBytes $totalBytes `
         -Files $approved.Count -FileCount $approved.Count -Force `
