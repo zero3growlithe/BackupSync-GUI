@@ -106,10 +106,13 @@ function Clear-SyncProgress([string]$Kind='done',[string]$Status='Finished') {
 # Copies one file and returns the SHA256 of the bytes it moved, or $null below the threshold (where the
 # native copy is used and the caller hashes the result itself). Hashing on the way through means the source
 # is read once for both jobs - copying it and proving it was the file the scan approved.
-function CopyFileWithProgress([string]$From,[string]$To,[string]$Relative) {
+# -AlwaysHash takes the buffered path for every size, which is how a first copy gets the hash of the bytes it
+# copied without reading the source a second time. The buffer shrinks to the file: a 20 KB file used to allocate
+# the full 4 MB, and a fresh copy is mostly such files.
+function CopyFileWithProgress([string]$From,[string]$To,[string]$Relative,[switch]$AlwaysHash) {
     $total=(Get-Item -LiteralPath $From -Force).Length
-    if ($total -lt $script:SyncProgressCopyThreshold) { [IO.File]::Copy($From,$To,$false); return $null }
-    $buffer=New-Object 'byte[]' $script:SyncProgressBufferSize
+    if (-not $AlwaysHash -and $total -lt $script:SyncProgressCopyThreshold) { [IO.File]::Copy($From,$To,$false); return $null }
+    $buffer=New-Object 'byte[]' ([int][Math]::Min([long]$script:SyncProgressBufferSize,[Math]::Max([long]65536,$total)))
     $source=$null; $target=$null; $copied=[long]0
     $sha=[Security.Cryptography.SHA256]::Create()
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -136,8 +139,11 @@ function CopyFileWithProgress([string]$From,[string]$To,[string]$Relative) {
                     -Current $Relative -FileBytes $copied -FileTotalBytes $total -FilePercent $percent
             }
         }
-        # The verification that follows reads this file back; unflushed data would be read as zeroes.
-        $target.Flush($true)
+        # The verification that follows reads this file back; unflushed data would be read as zeroes. A small
+        # file only has to reach the OS - the read-back is served from the page cache either way, exactly as it
+        # was when a small file went through [IO.File]::Copy - so the disk sync stays on the big files that paid
+        # for it before. Flushing every small file to the platter would cost more than the read it saves.
+        if ($AlwaysHash -and $total -lt $script:SyncProgressCopyThreshold) { $target.Flush() } else { $target.Flush($true) }
         $null=$sha.TransformFinalBlock($buffer,0,0)
         $hash=([BitConverter]::ToString($sha.Hash)).Replace('-','')
         Write-SyncProgress -Id 2 -ParentId 1 -Activity 'Copying files' -Percent 100 `
@@ -450,7 +456,11 @@ function PruneRecovery([string]$Root,[string]$CurrentRunId,[int]$KeepRuns,[int]$
     return $removed
 }
 # Returns the hash both sides now hold, so the closing scan can record it instead of reading the file again.
-function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string]$FromHash,$ToHash) {
+# -Fresh is the first copy: there is no approved hash from a scan to compare against, so the bytes read out of
+# the source are the reference and one pass both copies and hashes them. The read-back still proves the write
+# landed. A source that changed during that single read leaves a torn copy, and the baseline written from the
+# hash this returns is what catches it: the next sync compares it with the source and copies the file again.
+function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string]$FromHash,$ToHash,[switch]$Fresh) {
     $from=LocalPath $FromRoot $Relative; $to=LocalPath $ToRoot $Relative
     # Cheap checks first: a file that vanished or a destination that appeared is a clear refusal, not a copy
     # that ends in a lock violation. Neither reads the file.
@@ -463,18 +473,22 @@ function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string
         # that changed under us is caught by comparing what was copied with what the scan approved. Hashing
         # the source before and after the copy - what this used to do - read a large file four times over to
         # answer one question, which is what made a first sync crawl and thrash the disk.
-        $copiedHash=CopyFileWithProgress $from $temp $Relative
-        if ($null -ne $copiedHash -and $copiedHash -ne $FromHash) { throw "File changed while it was being copied: $Relative" }
+        $copiedHash=CopyFileWithProgress $from $temp $Relative -AlwaysHash:$Fresh
+        $expected=$FromHash
+        if ($Fresh) {
+            if ($null -eq $copiedHash) { throw "Could not hash while copying: $Relative" }
+            $expected=$copiedHash
+        } elseif ($null -ne $copiedHash -and $copiedHash -ne $FromHash) { throw "File changed while it was being copied: $Relative" }
         # The one read that stays: what was written is read back, because a bad write is not visible from
         # this side of the disk.
-        if ((Get-ContentHash $temp $Relative 'Verifying') -ne $FromHash) { throw "Copy verification failed: $Relative" }
+        if ((Get-ContentHash $temp $Relative 'Verifying') -ne $expected) { throw "Copy verification failed: $Relative" }
         if ($null -ne $ToHash) {
             Recover $ToRoot $Relative $ToHash
             [IO.File]::Replace($temp,$to,[System.Management.Automation.Language.NullString]::Value)
         } else { [IO.File]::Move($temp,$to) }
         if ($script:SyncCopyLog) { Write-Host "Copied $Relative -> $to" }
     } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
-    $FromHash
+    $expected
 }
 
 # Copies the given files on a runspace pool and returns @{Hashes=<path, hash>}. Only the copies go wide:
@@ -482,14 +496,17 @@ function CopyChecked([string]$FromRoot,[string]$ToRoot,[string]$Relative,[string
 # so two workers can never touch the same destination. Everything that has to stay in order - the conflict
 # questions, the deletions with their recovery copy, the progress bars, the baseline - stays on the run thread.
 # A failure is rethrown after every worker has stopped, so no copy is still writing when the run gives up.
+# -Fresh hands every item to CopyChecked -Fresh, which is what the first copy of a tree needs: the destination
+# holds nothing to compare against, so the worker only asks whether a link or an older copy is in the way.
 function CopyCheckedParallel {
     param([object[]]$Items,[int]$Workers,[string]$CommonScript,[string]$RunId,
-        [hashtable]$Sizes=@{},[long]$TotalBytes=0,[int]$FileCount=0,[int]$BaseFiles=0,[long]$BaseBytes=0)
+        [hashtable]$Sizes=@{},[long]$TotalBytes=0,[int]$FileCount=0,[int]$BaseFiles=0,[long]$BaseBytes=0,
+        [switch]$Fresh)
     $queue=[System.Collections.Concurrent.ConcurrentQueue[object]]::new()
     foreach ($item in $Items) { $queue.Enqueue($item) }
     $finished=[System.Collections.Concurrent.ConcurrentQueue[object]]::new()
     $worker={
-        param($CommonScript,$Queue,$Finished,$RunId)
+        param($CommonScript,$Queue,$Finished,$RunId,[bool]$Fresh)
         . $CommonScript
         $script:RunId=$RunId
         # A worker draws no bars and writes no progress file: the run thread owns both, so two workers cannot
@@ -500,8 +517,19 @@ function CopyCheckedParallel {
         $item=$null
         while ($Queue.TryDequeue([ref]$item)) {
             $record=@{Path=$item.Relative; ToRoot=$item.ToRoot; Ok=$true; Hash=$null; Error=''}
-            try { $record.Hash=CopyChecked $item.FromRoot $item.ToRoot $item.Relative $item.FromHash $item.ToHash }
-            catch { $record.Ok=$false; $record.Error=$_.Exception.Message }
+            try {
+                if ($Fresh) {
+                    $existing=Get-Item -LiteralPath (LocalPath $item.ToRoot $item.Relative) -Force -ErrorAction SilentlyContinue
+                    $toHash=$null
+                    if ($null -ne $existing) {
+                        if ($null -ne (LinkTargetOf $existing.FullName)) { Remove-Item -LiteralPath $existing.FullName -Force }
+                        else { $toHash=(Get-ContentHash $existing.FullName $item.Relative 'Reading') }
+                    }
+                    $record.Hash=CopyChecked $item.FromRoot $item.ToRoot $item.Relative $null $toHash -Fresh
+                } else {
+                    $record.Hash=CopyChecked $item.FromRoot $item.ToRoot $item.Relative $item.FromHash $item.ToHash
+                }
+            } catch { $record.Ok=$false; $record.Error=$_.Exception.Message }
             $Finished.Enqueue($record)
             $item=$null
         }
@@ -517,7 +545,7 @@ function CopyCheckedParallel {
         for ($index=0; $index -lt $Workers; $index++) {
             $shell=[powershell]::Create()
             $shell.RunspacePool=$pool
-            $null=$shell.AddScript($worker).AddArgument($CommonScript).AddArgument($queue).AddArgument($finished).AddArgument($RunId)
+            $null=$shell.AddScript($worker).AddArgument($CommonScript).AddArgument($queue).AddArgument($finished).AddArgument($RunId).AddArgument([bool]$Fresh.IsPresent)
             $jobs.Add(@{Shell=$shell; Handle=$shell.BeginInvoke()})
         }
         while ($true) {

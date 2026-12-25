@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
     Creates the first copy of a folder pair without asking any questions.
@@ -35,6 +35,10 @@
 .PARAMETER SetupFile
     A different setup file to read instead of <source>\create_copy_setup.txt.
 
+.PARAMETER Workers
+    How many files are copied at the same time. 0 - the default - picks a few for this machine; 1 keeps the
+    one-at-a-time loop. Each copy is still verified by reading it back.
+
 .PARAMETER SkipInvalid
     Copy everything Windows can represent and skip the paths it cannot, reporting them.
     Without this switch such a path stops the copy before anything is written.
@@ -46,7 +50,8 @@ param(
     [string]$SetupFile,
     [switch]$CopyAll,
     [switch]$SkipInvalid,
-    [string]$ProgressFile=''
+    [string]$ProgressFile='',
+    [int]$Workers=0
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -56,6 +61,9 @@ if ($ProgressFile) { $script:SyncProgressFile=FullPath $ProgressFile }
 $locks = New-Object 'Collections.Generic.List[IDisposable]'
 $script:RunId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-copy-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $script:Step = ''
+# A first copy is bulk work with nothing approved to wait for, so it runs a few files at a time by default
+# instead of one: this is the slowest operation the pair ever does, and the disk spends most of it waiting.
+$workerCount = if ($Workers -gt 0) { [Math]::Max(1,[Math]::Min(16,$Workers)) } else { [Math]::Max(1,[Math]::Min(4,[Environment]::ProcessorCount)) }
 
 function Test-TemplateStart([string]$Line) {
     $Line -match '^\s*#\s*-*\s*(backup_setup|backup_sync)(\.txt)?\s*(template)?\s*-*\s*$'
@@ -288,6 +296,15 @@ try {
     SetSelectionRules $ruleLines
     Write-Host ("Rules: {0} include, {1} exclude, {2} link." -f $script:Includes.Count, $script:Excludes.Count, $script:LinkRules.Count)
 
+    # The number travels with the pair: the configuration this copy writes carries the same "# Workers: N"
+    # comment the engine reads, so the first sync and every one after it keep the setting this copy used.
+    if ($workerCount -gt 1) {
+        $withWorkers = New-Object 'Collections.Generic.List[string]'
+        foreach ($line in @($ruleLines)) { $withWorkers.Add($line) }
+        $withWorkers.Add('# Workers: ' + $workerCount)
+        $ruleLines = $withWorkers.ToArray()
+    }
+
     # A template that cannot become a configuration is refused now, not after copying gigabytes.
     $configurationPath = Join-Path $Source 'backup_setup.txt'
     $plannedLines = Build-ConfigurationLines $Source $Destination $ruleLines $template
@@ -375,31 +392,43 @@ try {
     $position = 0
     Write-SyncProgress -Id 1 -Status ('{0} file(s), {1} to copy' -f $files.Count, (Format-TransferSize $totalBytes)) -Percent 0 `
         -Bytes 0 -TotalBytes $totalBytes -Files 0 -FileCount $files.Count
-    foreach ($rel in $files) {
-        $position++
-        $size = [long]$sizes[$rel]
-        $rate = Get-TransferRate $doneBytes $runClock.Elapsed.TotalSeconds
-        $percent = if ($totalBytes -gt 0) { [int](100 * $doneBytes / $totalBytes) } else { [int](100 * ($position - 1) / $files.Count) }
-        $status = '{0} of {1} file(s) ({2} of {3})' -f $position, $files.Count, (Format-TransferSize $doneBytes), (Format-TransferSize $totalBytes)
-        if ($rate -gt 0 -and $totalBytes -gt $doneBytes) { $status += (', about {0} left' -f (Format-Duration (($totalBytes - $doneBytes) / $rate))) }
-        Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $totalBytes `
-            -Files ($position - 1) -FileCount $files.Count -Current $rel
-        $to = LocalPath $Destination $rel
-        $script:Step = "copying '$rel' -> '$to' ($($to.Length) characters)"
-        $from = LocalPath $Source $rel
-        $hash = (Get-ContentHash $from $rel 'Reading')
-        $toHash = $null
-        $existing = Get-Item -LiteralPath (LocalPath $Destination $rel) -Force -ErrorAction SilentlyContinue
-        if ($null -ne $existing) {
-            if ($null -ne (LinkTargetOf $existing.FullName)) {
-                # a link sits where a real copy belongs now: drop it, the copy below recreates the path
-                Remove-Item -LiteralPath $existing.FullName -Force
-            } else {
-                $toHash = (Get-ContentHash $existing.FullName $rel 'Reading')
-            }
+    if ($workerCount -gt 1 -and $files.Count -gt 1) {
+        # The copies go wide; the links, the folders and the configuration below stay in order on this thread.
+        $items = New-Object 'Collections.Generic.List[object]'
+        foreach ($rel in $files) {
+            $items.Add(@{FromRoot=$Source; ToRoot=$Destination; Relative=$rel; FromHash=$null; ToHash=$null})
         }
-        CopyChecked $Source $Destination $rel $hash $toHash
-        $doneBytes += $size
+        CopyCheckedParallel -Items $items.ToArray() -Workers $workerCount `
+            -CommonScript (Join-Path $PSScriptRoot 'BackupSync.Common.ps1') -RunId $script:RunId `
+            -Sizes $sizes -TotalBytes $totalBytes -FileCount $files.Count -Fresh | Out-Null
+        $position = $files.Count
+        $doneBytes = $totalBytes
+    } else {
+        foreach ($rel in $files) {
+            $position++
+            $size = [long]$sizes[$rel]
+            $rate = Get-TransferRate $doneBytes $runClock.Elapsed.TotalSeconds
+            $percent = if ($totalBytes -gt 0) { [int](100 * $doneBytes / $totalBytes) } else { [int](100 * ($position - 1) / $files.Count) }
+            $status = '{0} of {1} file(s) ({2} of {3})' -f $position, $files.Count, (Format-TransferSize $doneBytes), (Format-TransferSize $totalBytes)
+            if ($rate -gt 0 -and $totalBytes -gt $doneBytes) { $status += (', about {0} left' -f (Format-Duration (($totalBytes - $doneBytes) / $rate))) }
+            Write-SyncProgress -Id 1 -Status $status -Percent $percent -Bytes $doneBytes -TotalBytes $totalBytes `
+                -Files ($position - 1) -FileCount $files.Count -Current $rel
+            $to = LocalPath $Destination $rel
+            $script:Step = "copying '$rel' -> '$to' ($($to.Length) characters)"
+            $from = LocalPath $Source $rel
+            $toHash = $null
+            $existing = Get-Item -LiteralPath (LocalPath $Destination $rel) -Force -ErrorAction SilentlyContinue
+            if ($null -ne $existing) {
+                if ($null -ne (LinkTargetOf $existing.FullName)) {
+                    # a link sits where a real copy belongs now: drop it, the copy below recreates the path
+                    Remove-Item -LiteralPath $existing.FullName -Force
+                } else {
+                    $toHash = (Get-ContentHash $existing.FullName $rel 'Reading')
+                }
+            }
+            CopyChecked $Source $Destination $rel $null $toHash -Fresh
+            $doneBytes += $size
+        }
     }
     Write-SyncProgress -Id 1 -Percent 100 -Bytes $doneBytes -TotalBytes $totalBytes `
         -Files $files.Count -FileCount $files.Count -Force `

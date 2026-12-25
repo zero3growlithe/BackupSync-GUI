@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -113,6 +114,7 @@ internal static class BackupSyncProcessRunner
         string destinationFolder,
         bool copyEverything,
         bool skipInvalid,
+        int workers,
         IProgress<string>? progress,
         string? progressFile,
         CancellationToken cancellationToken)
@@ -128,6 +130,10 @@ internal static class BackupSyncProcessRunner
         if (skipInvalid)
         {
             arguments += " -SkipInvalid";
+        }
+        if (workers > 1)
+        {
+            arguments += " -Workers " + workers.ToString(CultureInfo.InvariantCulture);
         }
         if (!string.IsNullOrWhiteSpace(progressFile))
         {

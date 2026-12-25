@@ -52,6 +52,10 @@ the GUI only configures, monitors and starts them.
   `BackupSync.ps1 -Workers N` / `Start-BackupSync.ps1 -Workers N` override it for a single run. Two to
   four is the useful range on an SSD; copying more at once than the disk can serve makes the sync slower,
   not faster, because the read of one file and the write of another then compete.
+* **Create synced copy** asks the same question for the first fill of a destination (list next to the delay,
+  a few files at a time by default) and writes the number into the configuration it creates. It also reads
+  every file twice instead of three times: there is no scan to compare against yet, so the copy hashes the
+  bytes while reading them and the read-back that proves the write landed is the only other read.
 * **Open source folder** / **Open destination folder** open the pair's folders in Explorer.
 * **Add configuration** asks the same questions as `Setup-BackupSync.ps1`: source folder,
   destination folder, application to launch, delay before the second sync, the

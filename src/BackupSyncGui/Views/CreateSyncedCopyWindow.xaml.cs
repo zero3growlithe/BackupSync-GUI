@@ -69,8 +69,19 @@ public partial class CreateSyncedCopyWindow : Window
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _progressTimer.Tick += ProgressTimer_Tick;
         ExecutableListBox.ItemsSource = _executableOptions;
+        for (int value = 1; value <= 8; value++)
+        {
+            WorkersComboBox.Items.Add(value);
+        }
+        WorkersComboBox.SelectedItem = DefaultWorkers;
         GoToStep(0);
     }
+
+    /// <summary>
+    /// Files copied at once unless the user picks otherwise: the same few the engine would choose for this
+    /// machine on its own, so leaving the list alone is not a slower copy.
+    /// </summary>
+    private static int DefaultWorkers => Math.Max(1, Math.Min(4, Environment.ProcessorCount));
 
     /// <summary>True when the copy ran and the pair was registered.</summary>
     public bool ConfigurationCreated { get; private set; }
@@ -537,6 +548,7 @@ public partial class CreateSyncedCopyWindow : Window
                 _destinationPath,
                 copyEverything,
                 skipInvalid,
+                WorkersComboBox.SelectedItem is int workers ? workers : DefaultWorkers,
                 progress,
                 progressFile,
                 _cancellation.Token).ConfigureAwait(true);

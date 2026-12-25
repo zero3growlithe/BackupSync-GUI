@@ -209,6 +209,15 @@ that has no console of its own (the GUI's **Sync all** and **Create synced copy*
 `Start-BackupSync.ps1` passes the switch on to every engine call it makes, so one file follows a whole
 launch: the sync before the application starts and the sync after it closes.
 
+A **first synced copy** takes the same `-Workers` switch and defaults to a few files at a time (never more
+than four, and never more than the machine has cores), because it is the slowest thing a pair ever does. It
+also reads each file twice instead of three times: with no approved scan to compare against, the copy hashes
+the bytes as it reads them and the read-back that proves the write landed is the only other read. What used
+to be "hash the source, copy the source, hash the copy" is now "copy and hash, hash the copy". A source that
+changes during that one read leaves a torn copy rather than a stopped run - the baseline written from the same
+hash makes the next sync see the difference and copy the file again. The number is written into the
+configuration the copy creates, as `# Workers: n`.
+
 `-Workers <n>` (or a `# Workers: n` comment in `backup_setup.txt`, which the GUI writes) copies several
 files at the same time on a runspace pool instead of one after another. Only the copies are spread out:
 the deletions with their recovery copy, the conflict questions, the progress bars and the baseline stay on

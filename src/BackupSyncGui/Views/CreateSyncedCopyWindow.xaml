@@ -139,6 +139,18 @@
                         <TextBlock Text="Delay before the second sync (seconds)" VerticalAlignment="Center" />
                         <TextBox x:Name="DelayTextBox" Width="70" Margin="10,0,0,0" Text="10" />
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                        <TextBlock Text="Files copied at once" VerticalAlignment="Center" />
+                        <ComboBox x:Name="WorkersComboBox"
+                                  Width="70"
+                                  Margin="10,0,0,0"
+                                  ToolTip="How many files the engine copies at the same time while filling the destination." />
+                    </StackPanel>
+                    <TextBlock x:Name="WorkersHintTextBlock"
+                               Margin="0,8,0,0"
+                               Style="{StaticResource HintTextStyle}"
+                               TextWrapping="Wrap"
+                               Text="The number is written into the configuration as a comment, so the syncs after this copy keep it. More files at once than the disk can serve makes the copy slower, not faster." />
                     <TextBlock Margin="0,8,0,0"
                                Style="{StaticResource HintTextStyle}"
                                TextWrapping="Wrap"
