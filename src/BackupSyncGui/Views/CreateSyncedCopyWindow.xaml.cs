@@ -114,7 +114,8 @@ public partial class CreateSyncedCopyWindow : Window
         }
         if (step == 2)
         {
-            SetupEditorTextBox.Focus();
+            RulesEditorControl.SourceFolder = _sourcePath;
+            RulesEditorControl.FocusEditor();
         }
         if (step == StepCount - 1)
         {
@@ -288,7 +289,7 @@ public partial class CreateSyncedCopyWindow : Window
 
         if (_setupFileExists)
         {
-            SyncCopySetupFile.TryParse(SetupEditorTextBox.Text, out SyncCopySetup parsed, out _);
+            SyncCopySetupFile.TryParse(SyncCopySetupFile.ReadText(source), out SyncCopySetup parsed, out _);
             SourceInfoTextBlock.Text =
                 "Found " + SyncCopySetupFile.GetPath(source) + " — " +
                 parsed.SelectionRuleCount + " selection rule(s), " + parsed.LinkRuleCount + " link rule(s)" +
@@ -303,44 +304,65 @@ public partial class CreateSyncedCopyWindow : Window
         return true;
     }
 
-    /// <summary>Loads create_copy_setup.txt, or prepares an empty editor when there is none yet.</summary>
+    /// <summary>
+    /// Loads create_copy_setup.txt into the two editors: the rules into the folder picker the wizard uses,
+    /// the backup_setup.txt template (when the file carries one) into its own box. The template cannot live
+    /// in the rule editor, because a line inside it is a backup_setup.txt line, not a rule for the copy.
+    /// </summary>
     private void LoadSetupFile()
     {
         _setupFileExists = SyncCopySetupFile.Exists(_sourcePath);
-        SetupEditorTextBox.Text = _setupFileExists ? SyncCopySetupFile.ReadText(_sourcePath) : string.Empty;
-        if (!_setupFileExists)
-        {
-            SetupEditorTextBox.Text = BuildStarterText();
-        }
+        string text = _setupFileExists ? SyncCopySetupFile.ReadText(_sourcePath) : string.Empty;
+        SyncCopySetupFile.TryParse(text, out SyncCopySetup parsed, out _);
+
+        RulesEditorControl.SourceFolder = _sourcePath;
+        RulesEditorControl.RulesText = _setupFileExists && parsed.RuleLines.Count > 0
+            ? string.Join(Environment.NewLine, parsed.RuleLines)
+            : BuildStarterRulesText();
+        UseTemplateCheckBox.IsChecked = parsed.HasTemplate;
+        TemplateTextBox.Text = parsed.HasTemplate
+            ? string.Join(Environment.NewLine, parsed.TemplateLines)
+            : BuildStarterTemplateText();
 
         ApplySetupCheckBox.IsChecked = _setupFileExists;
         ApplySetupCheckBox.IsEnabled = true;
         ApplySetupCheckBox.Content = _setupFileExists
             ? "Apply this setup file to the first copy"
-            : "Apply the setup text to the first copy";
+            : "Apply these rules to the first copy";
         StarterFileButton.Visibility = _setupFileExists ? Visibility.Collapsed : Visibility.Visible;
         SetupInfoTextBlock.Text = _setupFileExists
             ? "The source folder carries " + SyncCopySetupFile.GetPath(_sourcePath) +
-              ". Review it below: the text you leave here is written to that file before the copy starts, so the " +
+              ". Review it below: the rules you leave here are written to that file before the copy starts, so the " +
               "copy obeys exactly what you approve."
             : "The source folder has no " + SyncCopySetupFile.FileName +
-              ". Leave the box unchecked to copy every file, or edit the starter text below and keep the box " +
-              "checked — it is then saved as " + SyncCopySetupFile.GetPath(_sourcePath) + " and used for the copy.";
+              ". Leave the box unchecked to copy every file, or pick rules below and keep the box " +
+              "checked — they are then saved as " + SyncCopySetupFile.GetPath(_sourcePath) + " and used for the copy.";
         UpdateSetupEditorState();
     }
 
     private void StarterFile_Click(object sender, RoutedEventArgs e)
     {
-        SetupEditorTextBox.Text = BuildStarterText();
+        RulesEditorControl.RulesText = BuildStarterRulesText();
+        TemplateTextBox.Text = BuildStarterTemplateText();
+        UseTemplateCheckBox.IsChecked = false;
         ApplySetupCheckBox.IsChecked = true;
-        SetupEditorTextBox.IsEnabled = true;
-        SetupEditorTextBox.Focus();
-        ShowMessage("A starter file was placed in the editor. Review it, then continue.", isError: false);
+        UpdateSetupEditorState();
+        RulesEditorControl.FocusEditor();
+        ShowMessage("A starter rule set was placed in the editor. Review it, then continue.", isError: false);
     }
 
     private void ApplySetup_Changed(object sender, RoutedEventArgs e)
     {
-        if (SetupEditorTextBox is null)
+        if (RulesEditorControl is null)
+        {
+            return;
+        }
+        UpdateSetupEditorState();
+    }
+
+    private void UseTemplate_Changed(object sender, RoutedEventArgs e)
+    {
+        if (RulesEditorControl is null)
         {
             return;
         }
@@ -350,12 +372,14 @@ public partial class CreateSyncedCopyWindow : Window
     private void UpdateSetupEditorState()
     {
         bool apply = ApplySetupCheckBox.IsChecked == true;
-        SetupEditorTextBox.IsEnabled = apply && !_running;
+        bool editable = apply && !_running;
+        bool useTemplate = UseTemplateCheckBox.IsChecked == true;
+        RulesEditorControl.IsEnabled = editable;
+        UseTemplateCheckBox.IsEnabled = editable;
+        TemplateTextBox.IsEnabled = editable && useTemplate;
+        TemplateTextBox.Visibility = useTemplate ? Visibility.Visible : Visibility.Collapsed;
+        TemplateHintTextBlock.Visibility = useTemplate ? Visibility.Visible : Visibility.Collapsed;
         StarterFileButton.IsEnabled = !_running;
-        if (SetupEditorTextBox.IsEnabled && !_setupFileExists && string.IsNullOrWhiteSpace(SetupEditorTextBox.Text))
-        {
-            SetupEditorTextBox.Text = BuildStarterText();
-        }
     }
 
     // ── Step 2: destination ────────────────────────────────────────────────
@@ -437,12 +461,24 @@ public partial class CreateSyncedCopyWindow : Window
         }
 
         bool applySetup = ApplySetupCheckBox.IsChecked == true;
-        string setupText = SetupEditorTextBox.Text ?? string.Empty;
+        string setupText = string.Empty;
         bool copyEverything = !applySetup;
 
         SyncCopySetup plan = new SyncCopySetup();
         if (!copyEverything)
         {
+            if (!RulesEditorControl.TryGetRules(out List<string> ruleLines, out string ruleError))
+            {
+                ShowMessage(ruleError);
+                return;
+            }
+            bool useTemplate = UseTemplateCheckBox.IsChecked == true;
+            if (useTemplate && string.IsNullOrWhiteSpace(TemplateTextBox.Text))
+            {
+                ShowMessage("The template box is empty. Write the backup_setup.txt lines there, or untick “Write a backup_setup.txt template”.");
+                return;
+            }
+            setupText = SyncCopySetupFile.Compose(ruleLines, useTemplate ? TemplateTextBox.Text : null);
             if (!SyncCopySetupFile.TryParse(setupText, out SyncCopySetup parsed, out string error))
             {
                 ShowMessage(error);
@@ -830,7 +866,8 @@ public partial class CreateSyncedCopyWindow : Window
 
     // ── Helpers ────────────────────────────────────────────────────────────
 
-    private static string BuildStarterText()
+    /// <summary>The rule half of the starter file: comments that explain the syntax, and no rule.</summary>
+    private static string BuildStarterRulesText()
     {
         string[] lines =
         {
@@ -848,17 +885,17 @@ public partial class CreateSyncedCopyWindow : Window
             "#   $**/roms/**",
             "#   $**/*.iso",
             "# Links only work while the source folder is reachable from this computer.",
-            "#",
-            "# Everything between the two markers below becomes the pair's backup_setup.txt.",
-            "# Its layout is: destination, executable (empty for manual sync), delay, then rules.",
-            "# {Destination} is replaced with the folder you picked, {Source} with this folder.",
-            "#",
-            "# backup_setup.txt template",
-            "# {Destination}",
-            "# ",
-            "# 10",
-            "# end backup_setup.txt",
         };
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    /// <summary>
+    /// The template half: destination, an empty executable line (manual sync) and the default delay. The next
+    /// step of the wizard writes the executable and the delay the user picks, so this only has to be valid.
+    /// </summary>
+    private static string BuildStarterTemplateText()
+    {
+        string[] lines = { "{Destination}", string.Empty, "10" };
         return string.Join(Environment.NewLine, lines);
     }
 

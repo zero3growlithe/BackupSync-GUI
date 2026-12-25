@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -29,6 +30,60 @@ public partial class MainWindow : Window
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         await RefreshAsync();
+    }
+
+    // ── Tray behaviour ─────────────────────────────────────────────────────
+
+    /// <summary>
+    /// With "close to tray" on, the close button only hides the window: the process keeps running in the
+    /// notification area, which is what makes a background sync at logon useful. Quitting from the tray
+    /// menu sets <see cref="App.ExitRequested"/>, and that closes for real.
+    /// </summary>
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        TrayService? tray = App.Instance.Tray;
+        if (!App.Instance.ExitRequested && tray is not null && App.Instance.SettingsService.Settings.CloseToTray)
+        {
+            e.Cancel = true;
+            Hide();
+            tray.ShowBalloon(
+                "BackupSync is still running",
+                "It stays in the notification area. Right-click the icon and choose Exit to close it.");
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        App.Instance.NotifyMainWindowClosed();
+    }
+
+    // ── Called by the application ──────────────────────────────────────────
+
+    /// <summary>Shows the summary of the syncs the start-up pass ran.</summary>
+    internal void ReportStartupSync(string summary)
+    {
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            StatusFooterTextBlock.Text = summary;
+        }
+    }
+
+    internal void ShowSettingsDialog()
+    {
+        SettingsWindow window = new SettingsWindow { Owner = this };
+        window.ShowDialog();
+        if (window.ScriptsFolderChanged)
+        {
+            _ = RefreshAsync();
+        }
+    }
+
+    internal void StartSyncAll()
+    {
+        SyncAll_Click(this, new RoutedEventArgs());
     }
 
     // ── Loading ────────────────────────────────────────────────────────────
@@ -126,6 +181,8 @@ public partial class MainWindow : Window
 
         SyncOnCloseOnlyCheck.IsChecked = item.SyncOnCloseOnly;
         SyncOnCloseOnlyCheck.IsEnabled = item.CanSync && !string.IsNullOrWhiteSpace(item.ExecutablePath);
+        SyncOnStartCheck.IsChecked = App.Instance.SettingsService.IsSyncOnStart(item.SourcePath);
+        SyncOnStartCheck.IsEnabled = item.CanSync;
         SyncSelectedButton.IsEnabled = item.CanSync;
         LaunchSelectedButton.IsEnabled = item.CanSync && !string.IsNullOrWhiteSpace(item.ExecutablePath);
         EditFiltersButton.IsEnabled = item.HasConfigurationFile;
@@ -334,6 +391,25 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Stores whether this configuration is synced whenever BackupSync starts. The flag is a per-PC
+    /// setting in settings.json, never a line in backup_setup.txt: the pair travels between machines, the
+    /// decision to sync it at start-up belongs to this one.
+    /// </summary>
+    private void SyncOnStart_Click(object sender, RoutedEventArgs e)
+    {
+        ConfigurationListItem? item = ConfigurationsListBox.SelectedItem as ConfigurationListItem;
+        if (item is null)
+        {
+            return;
+        }
+        bool enabled = SyncOnStartCheck.IsChecked == true;
+        App.Instance.SettingsService.SetSyncOnStart(item.SourcePath, enabled);
+        StatusFooterTextBlock.Text = enabled
+            ? item.DisplayName + " is synced whenever BackupSync starts."
+            : item.DisplayName + " is no longer synced at start-up.";
+    }
+
     private void OpenSource_Click(object sender, RoutedEventArgs e)
     {
         ConfigurationListItem? item = ConfigurationsListBox.SelectedItem as ConfigurationListItem;
@@ -430,6 +506,8 @@ public partial class MainWindow : Window
             }
 
             App.Instance.Registry.Remove(item.SourcePath);
+            // The per-PC start-up flag must not outlive the configuration in the list.
+            App.Instance.SettingsService.SetSyncOnStart(item.SourcePath, false);
             await RefreshAsync();
             StatusFooterTextBlock.Text = "Removed " + item.DisplayName + " from the list.";
         }
@@ -442,30 +520,9 @@ public partial class MainWindow : Window
 
     // ── Footer ─────────────────────────────────────────────────────────────
 
-    private async void ScriptsFolder_Click(object sender, RoutedEventArgs e)
+    private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        string? selected = ShellInterop.BrowseForFolder(
-            "Select the folder that contains the BackupSync PowerShell scripts",
-            App.Instance.PowerShellFolder);
-        if (selected is null)
-        {
-            return;
-        }
-        if (!ScriptLocator.IsValidFolder(selected))
-        {
-            MessageBox.Show(
-                this,
-                "That folder does not contain " + ScriptLocator.EngineFileName + ", " +
-                ScriptLocator.CommonFileName + ", " + ScriptLocator.StartScriptFileName + ", " +
-                ScriptLocator.CopyScriptFileName + " and " + ScriptLocator.LinkScriptFileName + ".",
-                "BackupSync",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
-        App.Instance.UpdatePowerShellFolder(selected);
-        await RefreshAsync();
-        StatusFooterTextBlock.Text = "Scripts folder set to " + selected + ".";
+        ShowSettingsDialog();
     }
 
     // ── Visual tree helper ─────────────────────────────────────────────────

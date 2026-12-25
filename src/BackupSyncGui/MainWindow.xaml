@@ -175,6 +175,12 @@
                                       Margin="0,12,0,0"
                                       ToolTip="Launch the application right away and synchronize once it closes, instead of synchronizing before the launch as well." />
 
+                            <CheckBox x:Name="SyncOnStartCheck"
+                                      Content="Sync when BackupSync starts"
+                                      Click="SyncOnStart_Click"
+                                      Margin="0,8,0,0"
+                                      ToolTip="Synchronize this configuration as soon as BackupSync starts, including a start by Windows at logon. The choice is stored on this PC, not in backup_setup.txt, so the pair keeps its own decision on another machine." />
+
                             <TextBlock Text="SELECTION RULES" Style="{StaticResource CaptionTextStyle}" />
                             <TextBlock x:Name="DetailRulesTextBlock" FontSize="12" TextWrapping="Wrap" />
                             <Button x:Name="EditFiltersButton" Content="Edit selection rules" Click="EditFilters_Click" Margin="0,7,0,0" HorizontalAlignment="Left" Padding="11,5" />
@@ -237,11 +243,12 @@
                            Foreground="{StaticResource TextMutedBrush}" />
 
                 <Button Grid.Column="1"
-                        Content="Scripts folder…"
-                        Click="ScriptsFolder_Click"
+                        Content="Settings…"
+                        Click="Settings_Click"
                         Style="{StaticResource SubtleButtonStyle}"
                         Padding="10,4"
-                        FontSize="11.5" />
+                        FontSize="11.5"
+                        ToolTip="Start with Windows, tray behaviour, scripts folder" />
             </Grid>
         </Border>
     </Grid>

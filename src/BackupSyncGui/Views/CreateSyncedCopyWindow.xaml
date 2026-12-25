@@ -1,11 +1,12 @@
 <Window x:Class="BackupSyncGui.Views.CreateSyncedCopyWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:BackupSyncGui.Views"
         Title="Create synced copy"
-        Width="840"
-        Height="720"
-        MinWidth="760"
-        MinHeight="620"
+        Width="880"
+        Height="780"
+        MinWidth="780"
+        MinHeight="660"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
         Background="{StaticResource WindowBackgroundBrush}"
@@ -156,7 +157,9 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -185,58 +188,82 @@
                             Visibility="Collapsed" />
                 </StackPanel>
 
-                <TextBox x:Name="SetupEditorTextBox"
-                         Grid.Row="2"
+                <!-- The same picker the "Add configuration" wizard uses, because these rules do the same job:
+                     they decide what the first copy carries, and they become the pair's own rules afterwards. -->
+                <TextBlock Grid.Row="2"
+                           Margin="0,0,0,8"
+                           Style="{StaticResource HintTextStyle}"
+                           TextWrapping="Wrap"
+                           Text="Click an entry to include it (green), again to skip it (red), a third time to drop the rule; Ctrl+click marks several, right-click offers the file's extension as a filter. +rule includes, -rule excludes, $rule links instead of copying. No + rule means every file." />
+
+                <views:InteractiveFilterEditorControl x:Name="RulesEditorControl"
+                                                      Grid.Row="3"
+                                                      MinHeight="210" />
+
+                <CheckBox x:Name="UseTemplateCheckBox"
+                          Grid.Row="4"
+                          Margin="0,12,0,0"
+                          Content="Write a backup_setup.txt template for the new pair"
+                          Checked="UseTemplate_Changed"
+                          Unchecked="UseTemplate_Changed" />
+
+                <TextBox x:Name="TemplateTextBox"
+                         Grid.Row="5"
+                         Margin="0,8,0,0"
                          Style="{StaticResource MonoTextBoxStyle}"
                          AcceptsReturn="True"
                          AcceptsTab="True"
                          TextWrapping="NoWrap"
                          VerticalScrollBarVisibility="Auto"
                          HorizontalScrollBarVisibility="Auto"
-                         MinHeight="110"
-                         IsEnabled="False" />
+                         MinHeight="80"
+                         MaxHeight="130"
+                         Visibility="Collapsed" />
 
-                <TextBlock Grid.Row="3"
+                <TextBlock x:Name="TemplateHintTextBlock"
+                           Grid.Row="6"
                            Margin="0,8,0,0"
                            Style="{StaticResource HintTextStyle}"
                            TextWrapping="Wrap"
-                           Text="+rule includes, -rule excludes, $rule links instead of copying: a rule that names a folder links that whole folder once (a junction needs no administrator rights), a rule that names a file links just that file. Heavy emulator images stay in one place either way. # is a comment. No + rule means every file. A block between “# backup_setup.txt template” and “# end backup_setup.txt” becomes this pair's backup_setup.txt; {Destination} and {Source} are replaced there." />
-
-                <TextBlock x:Name="CopyLogLabelTextBlock"
-                           Grid.Row="4"
-                           Margin="0,12,0,6"
-                           FontSize="11.5"
-                           FontWeight="SemiBold"
                            Visibility="Collapsed"
-                           Text="Copy progress" />
+                           Text="The lines here become this pair's backup_setup.txt: destination, executable (empty for manual sync), delay, then rules. {Destination} is replaced with the folder you picked, {Source} with this folder. The next step writes the executable, so the default is “{Destination}, empty line, 10”. Without a template the rules above are the pair's rules." />
 
-                <!-- The copy keeps no console of its own, so these two bars are the only place the numbers show. -->
-                <StackPanel x:Name="CopyProgressPanel" Grid.Row="5" Margin="0,2,0,2" Visibility="Collapsed">
-                    <ProgressBar x:Name="CopyOverallProgressBar" Minimum="0" Maximum="100" Value="0" />
-                    <TextBlock x:Name="CopyOverallTextBlock"
-                               Margin="0,4,0,0"
-                               FontSize="11"
-                               Foreground="{StaticResource TextMutedBrush}"
-                               TextTrimming="CharacterEllipsis"
-                               Text="" />
-                    <ProgressBar x:Name="CopyFileProgressBar"
-                                 Style="{StaticResource FileProgressBarStyle}"
-                                 Margin="0,8,0,0"
-                                 Minimum="0"
-                                 Maximum="100"
-                                 Value="0"
-                                 Visibility="Collapsed" />
-                    <TextBlock x:Name="CopyFileTextBlock"
-                               Margin="0,4,0,0"
-                               FontSize="11"
-                               Foreground="{StaticResource TextMutedBrush}"
-                               TextTrimming="CharacterEllipsis"
-                               Text=""
-                               Visibility="Collapsed" />
+                <StackPanel Grid.Row="7" Margin="0,2,0,2">
+                    <TextBlock x:Name="CopyLogLabelTextBlock"
+                               Margin="0,12,0,6"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Visibility="Collapsed"
+                               Text="Copy progress" />
+
+                    <!-- The copy keeps no console of its own, so these two bars are the only place the numbers show. -->
+                    <StackPanel x:Name="CopyProgressPanel" Margin="0,2,0,2" Visibility="Collapsed">
+                        <ProgressBar x:Name="CopyOverallProgressBar" Minimum="0" Maximum="100" Value="0" />
+                        <TextBlock x:Name="CopyOverallTextBlock"
+                                   Margin="0,4,0,0"
+                                   FontSize="11"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   Text="" />
+                        <ProgressBar x:Name="CopyFileProgressBar"
+                                     Style="{StaticResource FileProgressBarStyle}"
+                                     Margin="0,8,0,0"
+                                     Minimum="0"
+                                     Maximum="100"
+                                     Value="0"
+                                     Visibility="Collapsed" />
+                        <TextBlock x:Name="CopyFileTextBlock"
+                                   Margin="0,4,0,0"
+                                   FontSize="11"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   Text=""
+                                   Visibility="Collapsed" />
+                    </StackPanel>
                 </StackPanel>
 
                 <TextBox x:Name="CopyLogTextBox"
-                         Grid.Row="6"
+                         Grid.Row="8"
                          Style="{StaticResource MonoTextBoxStyle}"
                          IsReadOnly="True"
                          AcceptsReturn="True"

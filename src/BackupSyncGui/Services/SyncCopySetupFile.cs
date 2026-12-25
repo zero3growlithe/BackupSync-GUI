@@ -108,6 +108,30 @@ internal static class SyncCopySetupFile
     }
 
     /// <summary>
+    /// Builds the file text from the two editors: the rule lines the folder picker produced, then the
+    /// template when there is one. The markers are added here, so the user never types them.
+    /// </summary>
+    public static string Compose(IEnumerable<string> ruleLines, string? templateText)
+    {
+        List<string> lines = new List<string>();
+        foreach (string line in ruleLines)
+        {
+            lines.Add(line ?? string.Empty);
+        }
+        if (!string.IsNullOrWhiteSpace(templateText))
+        {
+            lines.Add(TemplateStartMarker);
+            string normalized = templateText.Replace("\r\n", "\n").Replace('\r', '\n');
+            foreach (string line in normalized.Split('\n'))
+            {
+                lines.Add(line.TrimEnd());
+            }
+            lines.Add(TemplateEndMarker);
+        }
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>
     /// Validates the text the way New-SyncCopy.ps1 splits it, so problems surface in the editor and
     /// not halfway through a copy.
     /// </summary>

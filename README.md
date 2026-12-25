@@ -25,6 +25,26 @@ the GUI only configures, monitors and starts them.
   application straight away and leaves the whole sync to the run after it closes. It is stored in
   `backup_setup.txt` as a `# Launch: sync on close only` comment, so the launcher shortcut honours
   it as well; `Start-BackupSync.ps1 -SkipPreSync` forces it for a single launch.
+* **Sync when BackupSync starts** (checkbox in the details pane) syncs that configuration as soon as
+  the program starts. The flag is deliberately *not* stored in `backup_setup.txt`: it describes this
+  PC, not the pair, so it lives in `%LOCALAPPDATA%\BackupSyncGui\settings.json` and a folder copied to
+  another machine keeps its own answer there. The configurations are synced one after another, and the
+  footer and a tray balloon report how many finished.
+* **Settings** (button in the footer) holds everything that belongs to this PC:
+  * **Run a sync when Windows logs on** registers a logon scheduled task (`BackupSync sync at logon`)
+    that starts `BackupSyncGui.exe --login`. At logon the window stays out of the way and the
+    configurations marked *Sync when BackupSync starts* are synced. The task goes through the
+    ScheduledTasks module with *start on battery allowed*, *do not stop on battery* and *no execution
+    time limit* — Windows would otherwise default a new task to "only start if the computer is on AC
+    power" and "stop the task if it runs longer than three days" — and at limited privilege, so no
+    elevation prompt appears. It is re-registered every time the program starts, so a task left by an
+    older build is repaired automatically. `--login` is the switch the task passes; starting the
+    program by hand never needs it.
+  * **Start in tray** launches without a window, **Close to tray** turns the close button into *hide*:
+    either keeps a BackupSync icon in the notification area, whose menu offers *Open BackupSync*,
+    *Sync every configuration*, *Settings…* and *Exit*. With *Close to tray* off, closing the window
+    ends the program.
+  * **Change scripts folder…** points the app at a different copy of the PowerShell scripts.
 * **Open source folder** / **Open destination folder** open the pair's folders in Explorer.
 * **Add configuration** asks the same questions as `Setup-BackupSync.ps1`: source folder,
   destination folder, application to launch, delay before the second sync, the
@@ -39,10 +59,11 @@ the GUI only configures, monitors and starts them.
   that is writing the copies is never removed. The details pane shows the choice and the run reports
   what it pruned.
 * **Create synced copy** copies a folder into a new destination once and then registers the pair.
-  It asks for the source and the destination folder, shows the source's `create_copy_setup.txt` in
-  an editable box and asks whether to apply it — rules, `$` link rules for heavy data that stays in
-  one place (a rule naming a folder links that folder once; a rule naming files links the files), and
-  a template for the pair's `backup_setup.txt`. Unticking the box copies everything
+  It asks for the source and the destination folder, then shows the same folder picker **Add
+  configuration** uses for the rules of the first copy — click files and folders to include, skip or
+  link them, or switch to the raw text page — and asks whether to apply them. The `backup_setup.txt`
+  template, when the pair needs a custom one, has its own box behind a checkbox, so a line of the
+  template is never mistaken for a rule of the copy. Unticking the box copies everything
   instead. Windows asks for administrator rights when the symbolic links are created (unless
   Developer Mode is on), and the copy waits for that answer. The copy streams its progress into the
   window and Explorer opens in the freshly filled destination. A last step then asks which executable
